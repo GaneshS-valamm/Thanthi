@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package mailengine.history;
+
+service HistoryService {
+  rpc ListCampaigns (ListCampaignsRequest) returns (ListCampaignsResponse);
+  rpc GetCampaignStats (GetCampaignStatsRequest) returns (GetCampaignStatsResponse);
+}
+
+message ListCampaignsRequest {}
+message CampaignRunItem {
+  string campaign_id = 1;
+  string created_at = 2;
+  int32 recipients_count = 3;
+  bool engine_completed = 4;
+}
+message ListCampaignsResponse { repeated CampaignRunItem campaigns = 1; }
+
+message GetCampaignStatsRequest { string campaign_id = 1; }
+message GetCampaignStatsResponse {
+  int32 pending = 1;
+  int32 processing = 2;
+  int32 sent = 3;
+  int32 failed = 4;
+  int32 total = 5;
+}

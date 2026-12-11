@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package mailengine.approval;
+
+service ApprovalService {
+  rpc ListBodies (ListBodiesRequest) returns (ListBodiesResponse);
+  rpc ApproveBody (ApproveBodyRequest) returns (ApproveBodyResponse);
+  rpc RejectBody (RejectBodyRequest) returns (RejectBodyResponse);
+}
+
+message ListBodiesRequest {}
+
+message BodyPreview {
+  int32 id = 1;
+  string subject = 2;
+  string body_text = 3;
+  string status = 4;
+  string reviewed_at = 5;
+}
+
+message ListBodiesResponse {
+  string campaign_id = 1;
+  int32 approved_count = 2;
+  repeated BodyPreview bodies = 3;
+}
+
+message ApproveBodyRequest {
+  int32 body_id = 1;
+}
+
+message ApproveBodyResponse {
+  string status = 1;
+  int32 body_id = 2;
+  int32 approved_count = 3;
+  bool can_upload_recipients = 4;
+}
+
+message RejectBodyRequest {
+  int32 body_id = 1;
+}
+
+message RejectBodyResponse {
+  string status = 1;
+  int32 body_id = 2;
+  int32 approved_count = 3;
+}

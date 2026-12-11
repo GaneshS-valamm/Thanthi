@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package mailengine.content;
+
+service ContentService {
+  rpc GenerateFromDocx (GenerateFromDocxRequest) returns (GenerateFromDocxResponse);
+}
+
+message GenerateFromDocxRequest {
+  bytes file_content = 1;
+  string filename = 2;
+}
+
+message GenerateFromDocxResponse {
+  string status = 1;
+  string campaign_id = 2;
+  string message = 3;
+  int32 total_components = 4;
+  int32 preview_bodies = 5;
+}

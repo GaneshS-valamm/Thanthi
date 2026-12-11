@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package mailengine.campaign;
+
+service CampaignService {
+  rpc StartCampaign (StartCampaignRequest) returns (StartCampaignResponse);
+  rpc GetState (GetStateRequest) returns (GetStateResponse);
+  rpc GetStats (GetStatsRequest) returns (GetStatsResponse);
+  rpc ListSenders (ListSendersRequest) returns (ListSendersResponse);
+  rpc GetLogs (GetLogsRequest) returns (GetLogsResponse);
+  rpc StreamEvents (StreamEventsRequest) returns (stream EventMessage);
+}
+
+message StartCampaignRequest { string tag = 1; string template_id = 2; }
+message StartCampaignResponse { string status = 1; string campaign_id = 2; string message = 3; }
+
+message GetStateRequest {}
+message CampaignStateMessage {
+  string campaign_id = 1;
+  string docx_filename = 2;
+  bool docx_uploaded = 3;
+  bool ai_processing_done = 4;
+  int32 approved_count = 5;
+  bool recipients_uploaded = 6;
+  int32 recipients_count = 7;
+  bool engine_started = 8;
+  bool engine_completed = 9;
+  string template_id = 10;
+}
+message GetStateResponse { CampaignStateMessage state = 1; }
+
+message GetStatsRequest {}
+message GetStatsResponse {
+  int32 pending = 1;
+  int32 processing = 2;
+  int32 sent = 3;
+  int32 failed = 4;
+  int32 total = 5;
+  string campaign_id = 6;
+  bool engine_started = 7;
+  bool engine_completed = 8;
+}
+
+message ListSendersRequest {}
+message SenderItem {
+  string id = 1;
+  string email = 2;
+  string provider = 3;
+  int32 daily_sent_count = 4;
+  int32 max_daily_limit = 5;
+  bool health_status = 6;
+  int32 remaining = 7;
+}
+message ListSendersResponse { repeated SenderItem senders = 1; }
+
+message GetLogsRequest { int32 limit = 1; }
+message LogEntry {
+  int32 id = 1;
+  string recipient_email = 2;
+  string sender_email = 3;
+  string status = 4;
+  string error_message = 5;
+  string created_at = 6;
+}
+message GetLogsResponse { repeated LogEntry logs = 1; }
+
+message StreamEventsRequest {}
+message EventMessage {
+  string event_type = 1;
+  string data_json = 2;
+}

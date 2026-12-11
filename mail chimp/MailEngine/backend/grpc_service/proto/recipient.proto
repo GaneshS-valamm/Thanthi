@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package mailengine.recipient;
+
+service RecipientService {
+  rpc ListTags (ListTagsRequest) returns (ListTagsResponse);
+  rpc ListRecipientsByTag (ListRecipientsByTagRequest) returns (ListRecipientsByTagResponse);
+  rpc DeleteTag (DeleteTagRequest) returns (DeleteTagResponse);
+  rpc UpdateRecipient (UpdateRecipientRequest) returns (UpdateRecipientResponse);
+  rpc AnalyzeUpload (AnalyzeUploadRequest) returns (AnalyzeUploadResponse);
+  rpc ProcessUpload (ProcessUploadRequest) returns (ProcessUploadResponse);
+}
+
+message ListTagsRequest {}
+message TagItem { string tag = 1; int32 count = 2; }
+message ListTagsResponse { repeated TagItem tags = 1; }
+
+message ListRecipientsByTagRequest { string tag_name = 1; }
+message RecipientItem {
+  string id = 1;
+  string email = 2;
+  string first_name = 3;
+  string last_name = 4;
+  string company = 5;
+  string title = 6;
+  string location = 7;
+  string usecase = 8;
+  string campaign_id = 9;
+  string status = 10;
+  int32 step_number = 11;
+  string assigned_sender = 12;
+  string sent_at = 13;
+}
+message ListRecipientsByTagResponse { repeated RecipientItem recipients = 1; }
+
+message DeleteTagRequest { string tag_name = 1; }
+message DeleteTagResponse { string status = 1; string tag = 2; int32 recipients_deleted = 3; }
+
+message UpdateRecipientRequest {
+  string recipient_id = 1;
+  string first_name = 2;
+  string last_name = 3;
+  string company = 4;
+  string title = 5;
+  string location = 6;
+  string usecase = 7;
+}
+message UpdateRecipientResponse { RecipientItem recipient = 1; }
+
+message AnalyzeUploadRequest { bytes file_content = 1; string filename = 2; }
+message ColumnSuggestion { string column_name = 1; string mapped_to = 2; }
+message AnalyzeUploadResponse {
+  string file_id = 1;
+  string filename = 2;
+  repeated ColumnSuggestion columns = 3;
+  repeated string app_fields = 4;
+}
+
+message ProcessUploadRequest {
+  string file_id = 1;
+  string tag = 2;
+  map<string, string> mappings = 3;
+}
+message ProcessUploadResponse {
+  int32 inserted = 1;
+  int32 duplicates_skipped = 2;
+  int32 invalid_skipped = 3;
+  int32 total_valid = 4;
+}
