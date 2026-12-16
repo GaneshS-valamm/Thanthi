@@ -3,17 +3,65 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import smtplib
 import ssl
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
+from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import BaseModel
 
 from app.config import settings
+
+
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB per file
+MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024  # 20 MB combined
+
+
+class EmailAttachment(BaseModel):
+    """File attachment passed as Base64-encoded content."""
+
+    filename: str
+    content_base64: str
+    content_type: str = "application/octet-stream"
+
+    def clean_filename(self) -> str:
+        name = Path(self.filename.strip()).name
+        if not name:
+            raise ValueError("Attachment filename cannot be empty.")
+        return name
+
+    def clean_base64(self) -> str:
+        raw_b64 = self.content_base64.strip()
+        if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        return raw_b64
+
+    def decoded_bytes(self) -> bytes:
+        try:
+            data = base64.b64decode(self.clean_base64(), validate=True)
+        except binascii.Error as exc:
+            raise ValueError(f"Invalid Base64 content for attachment '{self.filename}'.") from exc
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise ValueError(f"Attachment '{self.filename}' exceeds the 10 MB limit.")
+        return data
+
+
+def validate_attachments(attachments: list[EmailAttachment] | None) -> list[EmailAttachment]:
+    """Validate attachment filenames, Base64 payloads, and size limits."""
+    items = list(attachments or [])
+    total = 0
+    for att in items:
+        att.clean_filename()
+        total += len(att.decoded_bytes())
+        if total > MAX_TOTAL_ATTACHMENT_BYTES:
+            raise ValueError("Total attachment size exceeds the 20 MB limit.")
+    return items
 
 
 class ProviderOverrides(BaseModel):
@@ -98,6 +146,7 @@ def _build_mime_message(
     html_body: str,
     text_body: str,
     reply_to: str | None = None,
+    attachments: list[EmailAttachment] | None = None,
 ) -> EmailMessage:
     msg = EmailMessage()
     clean_from = from_email.strip()
@@ -111,6 +160,17 @@ def _build_mime_message(
 
     msg.set_content(text_body or " ")
     msg.add_alternative(_wrap_html_document(html_body), subtype="html")
+
+    for att in attachments or []:
+        ctype = (att.content_type or "application/octet-stream").strip()
+        maintype, subtype = ctype.split("/", 1) if "/" in ctype else ("application", "octet-stream")
+        msg.add_attachment(
+            att.decoded_bytes(),
+            maintype=maintype,
+            subtype=subtype,
+            filename=att.clean_filename(),
+        )
+
     return msg
 
 
@@ -143,6 +203,7 @@ async def _send_via_resend(
     html_body: str,
     text_body: str,
     reply_to: str | None = None,
+    attachments: list[EmailAttachment] | None = None,
 ) -> dict[str, Any]:
     from_header = f"{from_name.strip()} <{from_email.strip()}>" if from_name.strip() else from_email.strip()
     payload: dict[str, Any] = {
@@ -154,6 +215,15 @@ async def _send_via_resend(
     }
     if reply_to and reply_to.strip():
         payload["reply_to"] = reply_to.strip()
+    if attachments:
+        payload["attachments"] = [
+            {
+                "filename": att.clean_filename(),
+                "content": att.clean_base64(),
+                "contentType": (att.content_type or "application/octet-stream").strip(),
+            }
+            for att in attachments
+        ]
 
     headers = {"Authorization": f"Bearer {cfg.resend_api_key}", "Content-Type": "application/json"}
     resp: httpx.Response | None = None
@@ -189,6 +259,7 @@ async def _send_via_sendgrid(
     html_body: str,
     text_body: str,
     reply_to: str | None = None,
+    attachments: list[EmailAttachment] | None = None,
 ) -> dict[str, Any]:
     from_obj: dict[str, str] = {"email": from_email.strip()}
     if from_name.strip():
@@ -200,11 +271,21 @@ async def _send_via_sendgrid(
         "subject": subject,
         "content": [
             {"type": "text/plain", "value": text_body or " "},
-            {"type": "text/html", "value": html_body or "<p></p>"},
+            {"type": "text/html", "value": _wrap_html_document(html_body)},
         ],
     }
     if reply_to and reply_to.strip():
         payload["reply_to"] = {"email": reply_to.strip()}
+    if attachments:
+        payload["attachments"] = [
+            {
+                "content": att.clean_base64(),
+                "type": (att.content_type or "application/octet-stream").strip(),
+                "filename": att.clean_filename(),
+                "disposition": "attachment",
+            }
+            for att in attachments
+        ]
 
     resp = await http_client.post(
         "https://api.sendgrid.com/v3/mail/send",
@@ -254,13 +335,23 @@ class MailSession:
         html_body: str,
         text_body: str,
         reply_to: str | None = None,
+        attachments: list[EmailAttachment] | None = None,
     ) -> dict[str, Any]:
         if self.cfg.provider == "dry_run":
             await asyncio.sleep(0.03)
-            return {"mode": "dry_run", "to": to_email}
+            return {"mode": "dry_run", "to": to_email, "attachments": len(attachments or [])}
 
         if self.cfg.provider == "smtp":
-            msg = _build_mime_message(from_name, from_email, to_email, subject, html_body, text_body, reply_to)
+            msg = _build_mime_message(
+                from_name,
+                from_email,
+                to_email,
+                subject,
+                html_body,
+                text_body,
+                reply_to,
+                attachments=attachments,
+            )
             try:
                 if self._smtp is None:
                     self._smtp = await asyncio.to_thread(_open_smtp_connection, self.cfg)
@@ -276,12 +367,30 @@ class MailSession:
 
         if self.cfg.provider == "resend":
             return await _send_via_resend(
-                self.cfg, self._http, from_name, from_email, to_email, subject, html_body, text_body, reply_to
+                self.cfg,
+                self._http,
+                from_name,
+                from_email,
+                to_email,
+                subject,
+                html_body,
+                text_body,
+                reply_to,
+                attachments=attachments,
             )
 
         if self.cfg.provider == "sendgrid":
             return await _send_via_sendgrid(
-                self.cfg, self._http, from_name, from_email, to_email, subject, html_body, text_body, reply_to
+                self.cfg,
+                self._http,
+                from_name,
+                from_email,
+                to_email,
+                subject,
+                html_body,
+                text_body,
+                reply_to,
+                attachments=attachments,
             )
 
         raise ValueError(f"Unsupported provider: {self.cfg.provider}")
@@ -347,8 +456,10 @@ async def send_single_email(
     html_body: str,
     text_body: str,
     reply_to: str | None = None,
+    attachments: list[EmailAttachment] | None = None,
     overrides: ProviderOverrides | None = None,
 ) -> dict[str, Any]:
+    validated_attachments = validate_attachments(attachments)
     cfg = ResolvedMailConfig.resolve(overrides)
     async with MailSession(cfg) as session:
         return await session.send(
@@ -359,4 +470,5 @@ async def send_single_email(
             html_body=html_body,
             text_body=text_body,
             reply_to=reply_to,
+            attachments=validated_attachments,
         )

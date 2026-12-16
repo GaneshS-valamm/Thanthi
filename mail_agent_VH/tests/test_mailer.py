@@ -620,24 +620,28 @@ def test_default_ui_template_renders_msp_one_pager_with_placeholders() -> None:
         {"row_index": 1, "firstname": "Nandini", "email": "nandini@acme.com", "note": "", "data": {}},
         vary_greeting=False,
     )
-    assert rendered["subject"] == "Great meeting you at GITEX Dubai, Nandini — Virtualizing Humans"
+    assert rendered["subject"] == "Great connecting at GITEX Dubai, Nandini — VirtualizingHumans.ai"
     assert rendered["missing_placeholders"] == []
     assert "<p>Hi Nandini,</p>" in rendered["html"]
     assert "<p></p>" not in rendered["html"]
-    assert "CheckRed Security" in rendered["text"]
-    assert "10. One Platform, Multiple Services, White Label and OEM Ready" in rendered["text"]
+    assert "VirtualizingHumans.ai" in rendered["text"]
+    assert "SABER platform" in rendered["text"]
+    assert "Non Human Identity security" in rendered["text"]
     assert "askus@virtualizinghumans.ai (mailto:" not in rendered["text"]
     assert "askus@virtualizinghumans.ai" in rendered["text"]
 
     fallback_rendered = render_email(
         subject_tmpl,
         html_tmpl,
-        {"row_index": 2, "firstname": "", "email": "team@acme.com", "note": "Asked about CNAPP.", "data": {}},
+        {"row_index": 2, "firstname": "", "email": "team@acme.com", "note": "Asked about SABER.", "data": {}},
         vary_greeting=False,
     )
-    assert fallback_rendered["subject"] == "Great meeting you at GITEX Dubai, there — Virtualizing Humans"
+    assert fallback_rendered["subject"] == "Great connecting at GITEX Dubai, there — VirtualizingHumans.ai"
     assert "<p>Hi there,</p>" in fallback_rendered["html"]
-    assert "Asked about CNAPP." in fallback_rendered["html"]
+    assert "Asked about SABER." in fallback_rendered["html"]
+    assert "DRAFT_1_TEMPLATE" in app_js
+    assert "DRAFT_2_TEMPLATE" in app_js
+    assert "10. One Platform, Multiple Services, White Label and OEM Ready" in app_js
     assert "WARMUP_TEMPLATE" in app_js
 
 
@@ -683,3 +687,193 @@ def test_warmup_batch_limit_and_remaining_csv_export() -> None:
         assert "lead2@example.com" not in remaining.text
         assert "Lead3,lead3@example.com,,Co3" in remaining.text
         assert "Lead4,lead4@example.com,,Co4" in remaining.text
+
+
+def test_email_attachments_across_smtp_resend_and_api(monkeypatch: Any) -> None:
+    import asyncio
+    import base64
+    from app.mailer import EmailAttachment
+
+    sample_bytes = b"%PDF-1.4\nVirtualizing Humans One-Pager\n"
+    encoded = base64.b64encode(sample_bytes).decode("ascii")
+    att = EmailAttachment(filename="CheckRed_Overview.pdf", content_base64=encoded, content_type="application/pdf")
+
+    # 1. MIME attachment for SMTP
+    msg = _build_mime_message(
+        from_name="Virtualizing Humans",
+        from_email="askus@virtualizinghumans.ai",
+        to_email="nandini@example.com",
+        subject="Overview",
+        html_body="<p>Hi Nandini,</p>",
+        text_body="Hi Nandini,",
+        attachments=[att],
+    )
+    attached_parts = list(msg.iter_attachments())
+    assert len(attached_parts) == 1
+    assert attached_parts[0].get_filename() == "CheckRed_Overview.pdf"
+    assert attached_parts[0].get_payload(decode=True) == sample_bytes
+
+    # 2. Resend payload attachment
+    captured: dict[str, Any] = {}
+
+    async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        captured["json"] = kwargs.get("json")
+        return httpx.Response(200, json={"id": "re_att_123"})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    res = asyncio.run(
+        send_single_email(
+            from_name="Virtualizing Humans",
+            from_email="askus@virtualizinghumans.ai",
+            to_email="nandini@example.com",
+            subject="Overview",
+            html_body="<p>Hi</p>",
+            text_body="Hi",
+            attachments=[att],
+            overrides=ProviderOverrides(provider="resend", resend_api_key="re_key"),
+        )
+    )
+    assert res["id"] == "re_att_123"
+    assert captured["json"]["attachments"] == [
+        {
+            "filename": "CheckRed_Overview.pdf",
+            "content": encoded,
+            "contentType": "application/pdf",
+        }
+    ]
+
+    # 3. API send-test & campaign accept attachments and reject invalid base64
+    with TestClient(app) as client:
+        test_ok = client.post(
+            "/api/send-test",
+            json={
+                "test_to_email": "manager@virtualizinghumans.ai",
+                "from_name": "Virtualizing Humans",
+                "from_email": "askus@virtualizinghumans.ai",
+                "subject_template": "Hi {{firstname}}",
+                "html_template": "<p>Hi {{firstname}},</p>",
+                "sample_recipient": {"firstname": "Nandini", "email": "nandini@example.com", "data": {}},
+                "attachments": [att.model_dump()],
+                "provider_overrides": {"provider": "dry_run"},
+            },
+        )
+        assert test_ok.status_code == 200
+        assert test_ok.json()["provider_result"]["attachments"] == 1
+
+        bad_att = client.post(
+            "/api/campaigns",
+            json={
+                "from_name": "Virtualizing Humans",
+                "from_email": "askus@virtualizinghumans.ai",
+                "subject_template": "Hi",
+                "html_template": "<p>Hi</p>",
+                "recipients": [{"row_index": 1, "firstname": "Nandini", "email": "n@example.com", "data": {}}],
+                "attachments": [{"filename": "bad.pdf", "content_base64": "not-valid!!!"}],
+                "provider_overrides": {"provider": "dry_run"},
+            },
+        )
+        assert bad_att.status_code == 400
+
+
+def test_ai_crisp_note_uses_surrounding_context_and_vh_alignment(monkeypatch: Any) -> None:
+    captured_prompt: dict[str, str] = {}
+
+    async def fake_gemini_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        captured_prompt["text"] = kwargs["json"]["contents"][0]["parts"][0]["text"]
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        "Following up on our discussion around enterprise workflow automation, "
+                                        "with Acme AI's focus on logistics orchestration, VirtualizingHumans.ai can provide "
+                                        "aligned role-based AI agents and security services to support your team."
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async def fake_get(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        if "acme.ai" in url:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text='<html><head><meta name="description" content="Enterprise supply chain and logistics automation software."></head></html>',
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_gemini_post)
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    prev_para = "Thank you for taking the time to visit our stall at GITEX Dubai. It was a pleasure connecting with you."
+    next_para = "At VirtualizingHumans.ai, we build and secure role-based AI agents through our SABER platform."
+
+    with TestClient(app) as client:
+        # 1. Verify Gemini prompt receives surrounding context & alignment instruction
+        gem_resp = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "interested in automating ops workflows",
+                "firstname": "Nandini",
+                "company": "Acme AI",
+                "email": "nandini@acme.ai",
+                "preceding_context": prev_para,
+                "following_context": next_para,
+                "ai_overrides": {"ai_provider": "gemini", "gemini_api_key": "fake_key"},
+            },
+        )
+        assert gem_resp.status_code == 200
+        assert prev_para in captured_prompt["text"]
+        assert next_para in captured_prompt["text"]
+        assert "VirtualizingHumans.ai" in captured_prompt["text"]
+
+        # 2. Verify local fallback avoids repeating GITEX opening when prev_para has it and adds VH alignment line
+        loc_resp = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "interested in automating ops workflows",
+                "firstname": "Nandini",
+                "company": "Acme AI",
+                "email": "nandini@acme.ai",
+                "preceding_context": prev_para,
+                "following_context": next_para,
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert loc_resp.status_code == 200
+        note = loc_resp.json()["crisped_note"]
+        assert note.startswith("Following up on our conversation regarding")
+        assert "VirtualizingHumans.ai" in note
+        assert "Acme AI" in note
+        assert len(note.split()) <= 60
+
+
+def test_ui_exposes_csv_append_manual_row_and_note_persistence_controls() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    index_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+
+    # Separate preset container from mergeTagsBar so renderMergeTagChips doesn't wipe preset buttons
+    assert 'id="templatePresetsBar"' in index_html
+    assert 'id="presetDraft2Btn"' in index_html
+    assert 'id="presetDraft1Btn"' in index_html
+    assert 'id="addRowBtn"' in index_html
+    assert 'id="clearListBtn"' in index_html
+    assert 'id="replaceExistingCsvCheckbox"' in index_html
+    assert 'id="saveSingleNoteBtn"' in index_html
+    assert 'id="saveAllNotesBtn"' in index_html
+    assert 'id="clearSavedNotesBtn"' in index_html
+
+    assert "NOTES_STORAGE_KEY" in app_js
+    assert "RECIPIENTS_STORAGE_KEY" in app_js
+    assert "loadStoredRecipientsState" in app_js

@@ -318,6 +318,13 @@ def resolve_ai_provider(overrides: AIOverrides | None = None) -> tuple[str, dict
     return requested, cfg
 
 
+DEFAULT_VH_SERVICES_CONTEXT = (
+    "VirtualizingHumans.ai builds and secures role-based AI agents (through our SABER platform, "
+    "agent red teaming, runtime security, AI observability, and Non-Human Identity security) "
+    "as well as fully managed cybersecurity services."
+)
+
+
 def _build_prompt(
     raw_note: str,
     firstname: str = "",
@@ -325,6 +332,8 @@ def _build_prompt(
     event_name: str = "GITEX Summit in Dubai",
     company_summary: str = "",
     include_company_addon: bool = True,
+    preceding_context: str = "",
+    following_context: str = "",
 ) -> str:
     context_parts = []
     if firstname.strip():
@@ -335,26 +344,38 @@ def _build_prompt(
         context_parts.append(f"Verified company sector/services info: {company_summary.strip()}")
     context_line = " | ".join(context_parts) if context_parts else "Recipient details: not specified"
 
+    prev_text = re.sub(r"\s+", " ", preceding_context or "").strip()[:500]
+    next_text = re.sub(r"\s+", " ", following_context or "").strip()[:500] or DEFAULT_VH_SERVICES_CONTEXT
+    surrounding_context = (
+        "Surrounding email context (understand this flow and do NOT repeat it):\n"
+        f"- Previous paragraph right before this note: {prev_text or 'Thank you for visiting our stall at GITEX Dubai and connecting with us.'}\n"
+        f"- Following paragraph / VirtualizingHumans.ai services: {next_text}\n"
+    )
+
     addon_rule = (
-        "- If verified company sector/services info is provided (or if you know the company's primary sector with high certainty), "
-        "include a brief, natural add-on clause mentioning how Virtualizing Humans aligns with their sector/services. Do NOT guess if unknown.\n"
+        "- Connect the recipient's company and its services/focus (from verified company info, high-certainty knowledge, "
+        "or the rough notes) directly with VirtualizingHumans.ai by adding a crisp sentence explaining that we provide "
+        "services aligned with their company and how VirtualizingHumans.ai helps them. Do NOT invent unsupported facts.\n"
         if include_company_addon
         else ""
     )
 
     return (
-        "You are assisting Virtualizing Humans (virtualizinghumans.ai) with personalized follow-up emails "
+        "You are assisting VirtualizingHumans.ai (virtualizinghumans.ai) with personalized follow-up emails "
         f"after meeting prospects at the {event_name}.\n"
-        "Rewrite the manager's rough internal meeting notes below into crisp, warm, natural sentences addressed directly to the recipient.\n"
+        "Rewrite the manager's rough internal meeting notes below into a crisp, warm paragraph that flows seamlessly "
+        "after the previous paragraph and bridges smoothly into the following paragraph.\n"
         "Rules:\n"
+        "- Understand the previous paragraph context so you continue naturally without repeating its greeting or opening.\n"
         "- Auto-correct ALL spelling mistakes, typos, and shorthand cleanly.\n"
         "- Convert ALL third-person phrasing ('he is from...', 'she wants...', 'their team...', 'his partners...') into direct second-person ('you', 'your', 'your team', 'your partners').\n"
         "- Diplomatically reframe any blunt internal critiques (for example, turn 'their in-house AI is not mature' into 'enhancing your current AI capabilities' — never include negative remarks about the recipient's company).\n"
         f"{addon_rule}"
         "- Do NOT invent facts, numbers, or commitments that are not in the rough notes or verified company info.\n"
         "- Do NOT include greetings like 'Dear ...' or sign-offs like 'Best regards'.\n"
-        "- Keep the final output strictly within 50 to 60 words (about 3 sentences / 4 to 5 lines). Even if the rough note is only 1 short line, expand the phrasing thoughtfully around the GITEX Summit in Dubai discussion and Virtualizing Humans' platform alignment to reach ~50–60 words without inventing unsupported claims.\n"
+        "- Keep the final output strictly within 50 to 60 words (about 3 sentences / 4 to 5 lines). Even if the rough note is only 1 short line, expand thoughtfully around the discussion and VirtualizingHumans.ai alignment to reach ~50–60 words without inventing unsupported claims.\n"
         "- Output ONLY the final rewritten text, with no quotes or markdown.\n\n"
+        f"{surrounding_context}\n"
         f"{context_line}\n"
         f"Rough conference notes:\n{raw_note.strip()}"
     )
@@ -366,6 +387,7 @@ def _local_fallback_crisp(
     company: str = "",
     company_summary: str = "",
     include_company_addon: bool = True,
+    preceding_context: str = "",
 ) -> str:
     """Clean, spell-corrected 2nd-person diplomatic condenser when no external LLM API key is configured."""
     text = re.sub(r"[\r\n]+", " ", raw_note.strip())
@@ -463,21 +485,43 @@ def _local_fallback_crisp(
     if not text.endswith((".", "!", "?")):
         text += "."
 
+    prev_has_gitex = bool(re.search(r"gitex|stall|booth|visiting|stopping by", preceding_context or "", re.IGNORECASE))
     lowered = text.lower()
     if "gitex" not in lowered and "dubai" not in lowered and "summit" not in lowered:
         lead_body = text[0].lower() + text[1:] if len(text) > 1 else text.lower()
-        text = f"It was a pleasure speaking with you at the {event_name} regarding {lead_body}"
+        if prev_has_gitex:
+            text = f"Following up on our conversation regarding {lead_body}"
+        else:
+            text = f"It was a pleasure speaking with you at the {event_name} regarding {lead_body}"
     else:
         text = text[0].upper() + text[1:] if len(text) > 1 else text.upper()
 
-    if include_company_addon and company_summary.strip():
-        snippet = company_summary.strip().rstrip(".")
-        if len(snippet) > 130:
-            snippet = snippet[:127].rsplit(" ", 1)[0].rstrip(",;:")
+    if include_company_addon:
         comp_label = company.strip() or "your organization"
-        addon = f" With {comp_label}'s focus on {snippet}, there is strong alignment with our digital human solutions."
-        if len((text + addon).split()) <= 60:
-            text = text + addon
+        addon = ""
+        if company_summary.strip():
+            snippet = company_summary.strip().rstrip(".")
+            if len(snippet) > 95:
+                snippet = snippet[:92].rsplit(" ", 1)[0].rstrip(",;:")
+            addon = (
+                f" With {comp_label}'s focus on {snippet}, VirtualizingHumans.ai can provide aligned services "
+                "to support and scale your workflows."
+            )
+        elif company.strip():
+            addon = (
+                f" VirtualizingHumans.ai provides tailored services aligned with {comp_label}'s goals "
+                "to help your team."
+            )
+
+        if addon:
+            addon_words = len(addon.split())
+            if len((text + addon).split()) <= 60:
+                text = text + addon
+            elif company_summary.strip() or prev_has_gitex:
+                # Preserve the VirtualizingHumans.ai alignment sentence within the 60-word cap
+                budget = max(12, 60 - addon_words)
+                trimmed = " ".join(text.split()[:budget]).rstrip(",;:-.") + "."
+                text = trimmed + addon
 
     return _enforce_line_limit(text, max_words=60, max_chars=520, max_lines=6)
 
@@ -601,6 +645,8 @@ async def crisp_conference_note(
     email: str = "",
     event_name: str = "GITEX Summit in Dubai",
     include_company_addon: bool = True,
+    preceding_context: str = "",
+    following_context: str = "",
     overrides: AIOverrides | None = None,
 ) -> dict[str, Any]:
     """Rewrite a rough conference note into 4-5 crisp lines with optional company sector research."""
@@ -622,6 +668,8 @@ async def crisp_conference_note(
         event_name=event_name,
         company_summary=company_summary,
         include_company_addon=include_company_addon,
+        preceding_context=preceding_context,
+        following_context=following_context,
     )
 
     if provider == "vertex":
@@ -655,6 +703,7 @@ async def crisp_conference_note(
             company=company,
             company_summary=company_summary,
             include_company_addon=include_company_addon,
+            preceding_context=preceding_context,
         )
         return {
             "crisped_note": result,
@@ -671,6 +720,8 @@ async def crisp_notes_batch(
     *,
     event_name: str = "GITEX Summit in Dubai",
     include_company_addon: bool = True,
+    preceding_context: str = "",
+    following_context: str = "",
     overrides: AIOverrides | None = None,
 ) -> dict[str, Any]:
     """Crisp non-empty notes for multiple recipients concurrently."""
@@ -692,6 +743,8 @@ async def crisp_notes_batch(
                 email=str(item.get("email", "")),
                 event_name=event_name,
                 include_company_addon=include_company_addon,
+                preceding_context=preceding_context,
+                following_context=following_context,
                 overrides=overrides,
             )
             provider_used = res["provider_used"]

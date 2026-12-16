@@ -2,6 +2,8 @@
   "use strict";
 
   const SETTINGS_STORAGE_KEY = "vh_mailer_settings_v1";
+  const NOTES_STORAGE_KEY = "vh_saved_ai_notes_v1";
+  const RECIPIENTS_STORAGE_KEY = "vh_saved_recipients_v1";
 
   const state = {
     serverConfig: null,
@@ -13,6 +15,7 @@
     sampleLeadNote: "Met at GITEX Dubai booth, loved our digital human avatar demo for customer onboarding, asked about Arabic and English support plus pilot pricing.",
     previewIndex: 0,
     htmlMode: false,
+    attachments: [],
     activeCampaignId: null,
     pollTimer: null,
     providerSettings: {
@@ -68,7 +71,7 @@
       '<p>The Virtualizing Humans Team</p>',
   };
 
-  const FULL_MSP_TEMPLATE = {
+  const DRAFT_1_TEMPLATE = {
     subject: "Great meeting you at GITEX Dubai, {{firstname|there}} — Virtualizing Humans",
     html:
       '<p>Hi {{firstname|there}},</p>' +
@@ -89,6 +92,19 @@
       '<p>If any of the above lines up with what you are working on, happy to set up a short call and go deeper on the pieces that matter most to you. Reply to this email or reach us at <a href="mailto:askus@virtualizinghumans.ai">askus@virtualizinghumans.ai</a> and we will take it from there.</p>' +
       '<p>Good to have met you,</p>' +
       '<p>The Virtualizing Humans Team</p>',
+  };
+
+  const DRAFT_2_TEMPLATE = {
+    subject: "Great connecting at GITEX Dubai, {{firstname|there}} — VirtualizingHumans.ai",
+    html:
+      '<p>Hi {{firstname|there}},</p>' +
+      '<p>Thank you for taking the time to visit our stall at <strong>GITEX Dubai</strong>. It was a pleasure connecting with you and learning about your interests.</p>' +
+      '<p>{{note}}</p>' +
+      '<p>At <strong>VirtualizingHumans.ai</strong>, we build and secure role-based AI agents for organisations of every size, from small teams and growing businesses to large enterprises. Each agent is designed to do a specific job in your organisation, much like a team member. It handles the routine, repetitive work of that role, and your people stay in charge of the decisions that need judgment.</p>' +
+      '<p>What sets us apart is that we bring AI agent platform development and agentic security together. Through our <strong>SABER</strong> platform, we help organisations build and customise AI agents, with capabilities spanning agent red teaming, runtime security, AI observability and end to end Non Human Identity security. This enables organisations to automate operational workflows while keeping their agents, actions and identities secure.</p>' +
+      '<p>We would be glad to continue our conversation and explore how these capabilities could be relevant to your organisation. Please let us know a convenient time to connect.</p>' +
+      '<p>Looking forward to staying in touch.</p>' +
+      '<p>Best regards,<br>Team VirtualizingHumans.ai<br><a href="mailto:askus@virtualizinghumans.ai">askus@virtualizinghumans.ai</a><br><a href="https://virtualizinghumans.ai">virtualizinghumans.ai</a></p>',
   };
 
   const SPAM_TRIGGER_TERMS = [
@@ -127,6 +143,101 @@
     setEditorHtml(preset.html);
     updateDeliverabilityHint();
     schedulePreview();
+  }
+
+  function getAttachmentsPayload() {
+    return state.attachments.map((a) => ({
+      filename: a.filename,
+      content_base64: a.content_base64,
+      content_type: a.content_type || "application/octet-stream",
+    }));
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderAttachmentsList() {
+    const listEl = $("attachmentsList");
+    const previewRow = $("previewAttachmentsRow");
+    const previewSpan = $("previewAttachments");
+    if (!listEl) return;
+
+    if (!state.attachments.length) {
+      listEl.innerHTML =
+        '<span class="muted-sm">No files attached. Drag &amp; drop files here or click Add Attachment (max 10 MB/file, 20 MB total).</span>';
+      if (previewRow) previewRow.classList.add("hidden");
+      return;
+    }
+
+    listEl.innerHTML = "";
+    state.attachments.forEach((att, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "attachment-chip";
+      chip.innerHTML = `
+        <span>📎 ${escapeHtml(att.filename)}</span>
+        <span class="att-size">(${formatFileSize(att.size)})</span>
+        <button type="button" class="att-remove" title="Remove attachment" aria-label="Remove ${escapeHtml(att.filename)}">✕</button>
+      `;
+      chip.querySelector(".att-remove").addEventListener("click", () => {
+        state.attachments.splice(idx, 1);
+        renderAttachmentsList();
+      });
+      listEl.appendChild(chip);
+    });
+
+    if (previewRow && previewSpan) {
+      previewSpan.textContent = state.attachments.map((a) => `${a.filename} (${formatFileSize(a.size)})`).join(", ");
+      previewRow.classList.remove("hidden");
+    }
+  }
+
+  async function handleAttachmentFiles(fileList) {
+    const MAX_FILE = 10 * 1024 * 1024;
+    const MAX_TOTAL = 20 * 1024 * 1024;
+    let totalBytes = state.attachments.reduce((acc, a) => acc + a.size, 0);
+
+    for (const file of Array.from(fileList || [])) {
+      if (file.size > MAX_FILE) {
+        alert(`"${file.name}" exceeds the 10 MB per-file limit.`);
+        continue;
+      }
+      if (totalBytes + file.size > MAX_TOTAL) {
+        alert("Total attachments exceed the 20 MB combined limit.");
+        break;
+      }
+      const b64 = await readFileAsBase64(file);
+      const existingIdx = state.attachments.findIndex((a) => a.filename === file.name);
+      const item = {
+        filename: file.name,
+        size: file.size,
+        content_type: file.type || "application/octet-stream",
+        content_base64: b64,
+      };
+      if (existingIdx >= 0) {
+        totalBytes = totalBytes - state.attachments[existingIdx].size + file.size;
+        state.attachments[existingIdx] = item;
+      } else {
+        totalBytes += file.size;
+        state.attachments.push(item);
+      }
+    }
+    renderAttachmentsList();
   }
 
   function getEditorHtml() {
@@ -277,6 +388,98 @@
     }
   }
 
+  function loadSavedNotesMap() {
+    try {
+      const raw = localStorage.getItem(NOTES_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveSavedNotesMap(notesMap) {
+    try {
+      localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notesMap || {}));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function saveNoteForEmail(email, noteText) {
+    const key = String(email || "").trim().toLowerCase();
+    if (!key) return;
+    const map = loadSavedNotesMap();
+    const cleaned = String(noteText || "").trim();
+    if (cleaned) {
+      map[key] = cleaned;
+    } else {
+      delete map[key];
+    }
+    saveSavedNotesMap(map);
+  }
+
+  function persistRecipientsState() {
+    try {
+      if (!state.rows.length) {
+        localStorage.removeItem(RECIPIENTS_STORAGE_KEY);
+        return;
+      }
+      localStorage.setItem(
+        RECIPIENTS_STORAGE_KEY,
+        JSON.stringify({
+          headers: state.headers,
+          emailColumn: state.emailColumn,
+          firstnameColumn: state.firstnameColumn,
+          noteColumn: state.noteColumn,
+          rows: state.rows,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function loadStoredRecipientsState() {
+    try {
+      const raw = localStorage.getItem(RECIPIENTS_STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.rows) || !parsed.rows.length) return false;
+      state.headers = parsed.headers || [];
+      state.emailColumn = parsed.emailColumn || state.headers[0] || null;
+      state.firstnameColumn = parsed.firstnameColumn || state.headers[0] || null;
+      state.noteColumn = parsed.noteColumn || "";
+      state.rows = parsed.rows;
+      state.previewIndex = 0;
+
+      const savedNotes = loadSavedNotesMap();
+      for (const row of state.rows) {
+        const key = String(row.email || "").trim().toLowerCase();
+        if (key && !String(row.note || "").trim() && savedNotes[key]) {
+          row.note = savedNotes[key];
+          if (state.noteColumn && row.data) row.data[state.noteColumn] = row.note;
+        }
+      }
+
+      updatePasteHeaderHint();
+      populateColumnSelectors();
+      renderMergeTagChips();
+      renderRecipientsUI();
+      syncNoteBoxWithActiveRecipient();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function updatePasteHeaderHint() {
+    const el = $("pasteFixedHeader");
+    if (!el) return;
+    el.textContent = state.headers.length ? state.headers.join(",") : "firstname,email,company";
+  }
+
   async function fetchServerConfig() {
     const resp = await fetch("/api/config");
     const cfg = await resp.json();
@@ -358,19 +561,72 @@
     };
   }
 
-  function applyCsvPayload(data) {
-    state.headers = data.headers || [];
-    state.emailColumn = data.detected_email_column || state.headers[0] || null;
-    state.firstnameColumn = data.detected_firstname_column || state.headers[0] || null;
-    state.noteColumn = data.detected_note_column || "";
-    state.rows = data.rows || [];
-    state.previewIndex = 0;
+  function applyCsvPayload(data, options = {}) {
+    const replaceExisting = Boolean(options.replace) || state.rows.length === 0;
+    const savedNotes = loadSavedNotesMap();
 
+    const applySavedNote = (row) => {
+      const key = String(row.email || "").trim().toLowerCase();
+      if (key && !String(row.note || "").trim() && savedNotes[key]) {
+        row.note = savedNotes[key];
+        if (state.noteColumn && row.data) row.data[state.noteColumn] = row.note;
+      }
+    };
+
+    const incomingRows = data.rows || [];
+    if (replaceExisting) {
+      state.headers = [...(data.headers || [])];
+      state.emailColumn = data.detected_email_column || state.headers[0] || null;
+      state.firstnameColumn = data.detected_firstname_column || state.headers[0] || null;
+      state.noteColumn = data.detected_note_column || "";
+      state.rows = incomingRows;
+      state.previewIndex = 0;
+      state.rows.forEach((row, idx) => {
+        row.row_index = idx + 1;
+        applySavedNote(row);
+      });
+    } else {
+      for (const h of data.headers || []) {
+        if (!state.headers.includes(h)) state.headers.push(h);
+      }
+      if (!state.noteColumn && data.detected_note_column) {
+        state.noteColumn = data.detected_note_column;
+      }
+      for (const incoming of incomingRows) {
+        const mergedData = { ...(incoming.data || {}) };
+        if (state.emailColumn && !mergedData[state.emailColumn] && incoming.email) {
+          mergedData[state.emailColumn] = incoming.email;
+        }
+        if (state.firstnameColumn && !mergedData[state.firstnameColumn] && incoming.firstname) {
+          mergedData[state.firstnameColumn] = incoming.firstname;
+        }
+        if (state.noteColumn && !mergedData[state.noteColumn] && incoming.note) {
+          mergedData[state.noteColumn] = incoming.note;
+        }
+        const newRow = {
+          row_index: state.rows.length + 1,
+          email: incoming.email || "",
+          firstname: incoming.firstname || "",
+          note: incoming.note || "",
+          data: mergedData,
+        };
+        applySavedNote(newRow);
+        state.rows.push(newRow);
+      }
+      const fb = $("batchCrispFeedback");
+      if (fb) {
+        fb.textContent = `Queued ${incomingRows.length} row(s) at the end of your list (Total: ${state.rows.length}).`;
+        fb.className = "feedback-line feedback-ok";
+      }
+    }
+
+    updatePasteHeaderHint();
     populateColumnSelectors();
     renderMergeTagChips();
     renderRecipientsUI();
     syncNoteBoxWithActiveRecipient();
     refreshPreview();
+    persistRecipientsState();
   }
 
   function populateColumnSelectors() {
@@ -434,14 +690,18 @@
     state.noteColumn = noteCol;
     const takeFirst = isFullnameHeader(fnCol);
 
+    const savedNotes = loadSavedNotesMap();
     for (const row of state.rows) {
       row.email = (row.data && row.data[emailCol]) || "";
       row.firstname = extractFirstName((row.data && row.data[fnCol]) || "", takeFirst);
-      row.note = noteCol ? ((row.data && row.data[noteCol]) || "") : "";
+      const colNote = noteCol ? ((row.data && row.data[noteCol]) || "") : "";
+      const key = String(row.email || "").trim().toLowerCase();
+      row.note = colNote || (key && savedNotes[key]) || row.note || "";
     }
     renderRecipientsUI();
     syncNoteBoxWithActiveRecipient();
     refreshPreview();
+    persistRecipientsState();
   }
 
   function renderMergeTagChips() {
@@ -476,6 +736,10 @@
 
   function renderRecipientsUI() {
     const loadedArea = $("recipientsLoadedArea");
+    const hasSavedNotes = Object.keys(loadSavedNotesMap()).length > 0;
+    if ($("clearListBtn")) $("clearListBtn").classList.toggle("hidden", !state.rows.length);
+    if ($("clearSavedNotesBtn")) $("clearSavedNotesBtn").classList.toggle("hidden", !hasSavedNotes);
+
     if (!state.rows.length) {
       loadedArea.classList.add("hidden");
       $("launchSummaryText").textContent = "Upload a CSV with recipients above to enable one-click sending.";
@@ -497,6 +761,7 @@
       ${summary.missing_firstname ? `<div class="summary-chip status-warning">Missing First Name: ${summary.missing_firstname}</div>` : ""}
     `;
     $("batchCrispNotesBtn").classList.toggle("hidden", summary.with_note === 0);
+    if ($("saveAllNotesBtn")) $("saveAllNotesBtn").classList.toggle("hidden", summary.with_note === 0);
 
     const query = ($("recipientSearchInput").value || "").trim().toLowerCase();
     const tbody = $("recipientsTableBody");
@@ -545,30 +810,41 @@
         renderRecipientsUI();
         syncNoteBoxWithActiveRecipient();
         refreshPreview();
+        persistRecipientsState();
       });
 
       tr.querySelector(".email-edit").addEventListener("change", (e) => {
         row.email = e.target.value.trim();
         if (state.emailColumn && row.data) row.data[state.emailColumn] = row.email;
+        if (row.note) saveNoteForEmail(row.email, row.note);
         renderRecipientsUI();
         syncNoteBoxWithActiveRecipient();
         refreshPreview();
+        persistRecipientsState();
       });
 
       tr.querySelector(".note-edit").addEventListener("change", (e) => {
         row.note = e.target.value.trim();
         if (state.noteColumn && row.data) row.data[state.noteColumn] = row.note;
+        saveNoteForEmail(row.email, row.note);
         if (idx === state.previewIndex) syncNoteBoxWithActiveRecipient();
+        renderRecipientsUI();
         refreshPreview();
+        persistRecipientsState();
       });
 
       tr.querySelector(".remove-row-btn").addEventListener("click", () => {
         state.rows.splice(idx, 1);
+        state.rows.forEach((r, i) => {
+          r.row_index = i + 1;
+        });
         if (state.previewIndex >= state.rows.length) {
           state.previewIndex = Math.max(0, state.rows.length - 1);
         }
         renderRecipientsUI();
+        syncNoteBoxWithActiveRecipient();
         refreshPreview();
+        persistRecipientsState();
       });
 
       tbody.appendChild(tr);
@@ -632,6 +908,22 @@
     if (infoEl) infoEl.classList.add("hidden");
   }
 
+  function getNoteSurroundingContext() {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = getEditorHtml().replace(/<\/(p|div|br|li)>/gi, "\n");
+    const plain = (tmp.textContent || "").replace(/\n{3,}/g, "\n\n").trim();
+    const match = plain.match(/\{\{\s*notes?\s*\}\}/i);
+    if (!match || match.index === undefined) {
+      return { preceding_context: plain.slice(0, 450), following_context: "" };
+    }
+    const before = plain.slice(0, match.index).trim();
+    const after = plain.slice(match.index + match[0].length).trim();
+    return {
+      preceding_context: before.slice(-450),
+      following_context: after.slice(0, 600),
+    };
+  }
+
   async function handleCrispSingleNote() {
     const rawNote = $("recipientNoteInput").value.trim();
     const statusEl = $("crispNoteStatus");
@@ -644,6 +936,7 @@
     const rec = getActivePreviewRecipient();
     const company = getRecipientCompany(rec);
     const includeAddon = $("includeCompanyAddonCheckbox") ? $("includeCompanyAddonCheckbox").checked : true;
+    const { preceding_context, following_context } = getNoteSurroundingContext();
     $("crispNoteBtn").disabled = true;
     statusEl.textContent = includeAddon ? "Researching company & crisping note..." : "Crisping with AI...";
 
@@ -658,6 +951,8 @@
           email: rec.email || "",
           event_name: "GITEX Summit in Dubai",
           include_company_addon: includeAddon,
+          preceding_context,
+          following_context,
           ai_overrides: getAiOverridesPayload(),
         }),
       });
@@ -670,9 +965,12 @@
         const activeRow = state.rows[state.previewIndex];
         activeRow.note = crisped;
         if (state.noteColumn && activeRow.data) activeRow.data[state.noteColumn] = crisped;
+        saveNoteForEmail(activeRow.email, crisped);
         renderRecipientsUI();
+        persistRecipientsState();
       } else {
         state.sampleLeadNote = crisped;
+        saveNoteForEmail(rec.email, crisped);
       }
 
       if (infoEl) {
@@ -686,12 +984,12 @@
       }
       if (data.needs_ai_key) {
         statusEl.innerHTML =
-          'Formatted locally — <button type="button" class="link-like" id="openAiKeyLink" style="background:none;border:none;padding:0;font:inherit;cursor:pointer;">add Gemini or Vertex AI key</button> for full AI rewrite.';
+          'Formatted locally &amp; saved — <button type="button" class="link-like" id="openAiKeyLink" style="background:none;border:none;padding:0;font:inherit;cursor:pointer;">add Gemini or Vertex AI key</button> for full AI rewrite.';
         statusEl.className = "muted-sm";
         const lnk = $("openAiKeyLink");
         if (lnk) lnk.addEventListener("click", openSettingsModal);
       } else {
-        statusEl.textContent = `✨ Enhanced via ${data.provider_used}`;
+        statusEl.textContent = `✨ Enhanced via ${data.provider_used} & saved`;
         statusEl.className = "feedback-ok";
       }
       await refreshPreview();
@@ -704,6 +1002,7 @@
 
   async function handleBatchCrispNotes() {
     const includeAddon = $("includeCompanyAddonCheckbox") ? $("includeCompanyAddonCheckbox").checked : true;
+    const { preceding_context, following_context } = getNoteSurroundingContext();
     const items = state.rows
       .filter((r) => (r.note || "").trim())
       .map((r) => ({
@@ -729,6 +1028,8 @@
           items,
           event_name: "GITEX Summit in Dubai",
           include_company_addon: includeAddon,
+          preceding_context,
+          following_context,
           ai_overrides: getAiOverridesPayload(),
         }),
       });
@@ -736,20 +1037,25 @@
       if (!resp.ok) throw new Error(data.detail || "Batch AI crisping failed");
 
       const byIndex = new Map((data.results || []).map((r) => [r.row_index, r.crisped_note]));
+      const savedMap = loadSavedNotesMap();
       for (const row of state.rows) {
         if (byIndex.has(row.row_index)) {
           row.note = byIndex.get(row.row_index) || "";
           if (state.noteColumn && row.data) row.data[state.noteColumn] = row.note;
+          const key = String(row.email || "").trim().toLowerCase();
+          if (key && row.note.trim()) savedMap[key] = row.note.trim();
         }
       }
+      saveSavedNotesMap(savedMap);
       renderRecipientsUI();
       syncNoteBoxWithActiveRecipient();
+      persistRecipientsState();
       await refreshPreview();
       if (data.provider_used === "local_fallback") {
-        fb.textContent = `Formatted ${data.crisped_count} note(s) locally (add a Gemini or Vertex AI key in Mail Settings for full LLM rewriting).`;
+        fb.textContent = `Formatted & saved ${data.crisped_count} note(s) locally (add a Gemini or Vertex AI key in Mail Settings for full LLM rewriting).`;
         fb.className = "feedback-line muted-sm";
       } else {
-        fb.textContent = `✨ Enhanced ${data.crisped_count} note(s) via ${data.provider_used}!`;
+        fb.textContent = `✨ Enhanced & saved ${data.crisped_count} note(s) via ${data.provider_used}!`;
         fb.className = "feedback-line feedback-ok";
       }
     } catch (err) {
@@ -810,13 +1116,14 @@
       const resp = await fetch("/api/parse-csv", { method: "POST", body: formData });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || "Failed to parse CSV");
-      applyCsvPayload(data);
+      const replace = Boolean($("replaceExistingCsvCheckbox") && $("replaceExistingCsvCheckbox").checked);
+      applyCsvPayload(data, { replace });
     } catch (err) {
       alert(`CSV Error: ${err.message}`);
     }
   }
 
-  async function importCsvText(csvText) {
+  async function importCsvText(csvText, options = {}) {
     try {
       const resp = await fetch("/api/parse-csv-text", {
         method: "POST",
@@ -825,7 +1132,10 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || "Failed to parse CSV");
-      applyCsvPayload(data);
+      const replace = options.replace !== undefined
+        ? Boolean(options.replace)
+        : Boolean($("replaceExistingCsvCheckbox") && $("replaceExistingCsvCheckbox").checked);
+      applyCsvPayload(data, { replace });
     } catch (err) {
       alert(`CSV Error: ${err.message}`);
     }
@@ -917,11 +1227,14 @@
       previewDebounce = setTimeout(refreshPreview, 120);
     };
 
+    if ($("presetDraft2Btn")) {
+      $("presetDraft2Btn").addEventListener("click", () => applyTemplatePreset(DRAFT_2_TEMPLATE));
+    }
+    if ($("presetDraft1Btn")) {
+      $("presetDraft1Btn").addEventListener("click", () => applyTemplatePreset(DRAFT_1_TEMPLATE));
+    }
     if ($("presetWarmupBtn")) {
       $("presetWarmupBtn").addEventListener("click", () => applyTemplatePreset(WARMUP_TEMPLATE));
-    }
-    if ($("presetFullMspBtn")) {
-      $("presetFullMspBtn").addEventListener("click", () => applyTemplatePreset(FULL_MSP_TEMPLATE));
     }
 
     ["fromNameInput", "fromEmailInput", "replyToInput", "subjectInput"].forEach((id) => {
@@ -945,6 +1258,31 @@
     });
     if ($("varyGreetingCheckbox")) {
       $("varyGreetingCheckbox").addEventListener("change", refreshPreview);
+    }
+
+    if ($("addAttachmentBtn") && $("attachmentsInput")) {
+      $("addAttachmentBtn").addEventListener("click", () => $("attachmentsInput").click());
+      $("attachmentsInput").addEventListener("change", async (e) => {
+        if (e.target.files && e.target.files.length) {
+          await handleAttachmentFiles(e.target.files);
+          e.target.value = "";
+        }
+      });
+    }
+    const attDrop = $("attachmentsDropZone");
+    if (attDrop) {
+      attDrop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        attDrop.classList.add("drag-over");
+      });
+      attDrop.addEventListener("dragleave", () => attDrop.classList.remove("drag-over"));
+      attDrop.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        attDrop.classList.remove("drag-over");
+        if (e.dataTransfer.files && e.dataTransfer.files.length) {
+          await handleAttachmentFiles(e.dataTransfer.files);
+        }
+      });
     }
   }
 
@@ -975,6 +1313,7 @@
           html_template: getEditorHtml(),
           sample_recipient: getActivePreviewRecipient(),
           vary_greeting: isVaryGreetingEnabled(),
+          attachments: getAttachmentsPayload(),
           provider_overrides: getProviderOverridesPayload(),
         }),
       });
@@ -1022,6 +1361,7 @@
       <div><strong>Provider:</strong> ${escapeHtml(effectiveProvider().toUpperCase())}</div>
       <div><strong>Recipients:</strong> ${targetCount} to send now${batchLimitVal && sendable.length > batchLimitVal ? ` (${sendable.length - targetCount} deferred for next warm-up batch)` : ""} (${state.rows.length - sendable.length} invalid/duplicate skipped)</div>
       <div><strong>Warm-Up Pacing:</strong> ${warmupPacing ? "On (5–8s organic spacing + pause every 10)" : `Standard (${Number($("delaySecondsInput").value || 0.5)}s)`}</div>
+      ${state.attachments.length ? `<div><strong>Attachments:</strong> ${state.attachments.map((a) => escapeHtml(a.filename)).join(", ")}</div>` : ""}
     `;
     $("confirmModal").classList.remove("hidden");
   }
@@ -1056,6 +1396,7 @@
           vary_greeting: isVaryGreetingEnabled(),
           warmup_pacing: warmupPacing,
           batch_limit: batchLimitVal,
+          attachments: getAttachmentsPayload(),
           provider_overrides: getProviderOverridesPayload(),
         }),
       });
@@ -1395,6 +1736,7 @@
     });
 
     $("togglePasteCsvBtn").addEventListener("click", () => {
+      updatePasteHeaderHint();
       $("pasteCsvBox").classList.toggle("hidden");
     });
     $("cancelPasteCsvBtn").addEventListener("click", () => {
@@ -1412,8 +1754,60 @@
           ? txt
           : `${$("pasteFixedHeader").textContent.trim()}\n${txt}`;
       importCsvText(payloadText);
+      $("pasteCsvTextarea").value = "";
       $("pasteCsvBox").classList.add("hidden");
     });
+
+    if ($("addRowBtn")) {
+      $("addRowBtn").addEventListener("click", () => {
+        if (!state.headers.length) {
+          state.headers = ["firstname", "email", "company", "notes"];
+          state.firstnameColumn = "firstname";
+          state.emailColumn = "email";
+          state.noteColumn = "notes";
+        }
+        const emptyData = {};
+        for (const h of state.headers) emptyData[h] = "";
+        state.rows.push({
+          row_index: state.rows.length + 1,
+          firstname: "",
+          email: "",
+          note: "",
+          data: emptyData,
+        });
+        state.previewIndex = state.rows.length - 1;
+        updatePasteHeaderHint();
+        populateColumnSelectors();
+        renderMergeTagChips();
+        renderRecipientsUI();
+        syncNoteBoxWithActiveRecipient();
+        refreshPreview();
+        persistRecipientsState();
+        const inputs = document.querySelectorAll("#recipientsTableBody .fn-edit");
+        if (inputs.length) inputs[inputs.length - 1].focus();
+      });
+    }
+
+    if ($("clearListBtn")) {
+      $("clearListBtn").addEventListener("click", () => {
+        if (!confirm("Clear all recipients from the current table? (Your saved per-email AI notes remain stored unless cleared separately.)")) {
+          return;
+        }
+        state.headers = [];
+        state.emailColumn = null;
+        state.firstnameColumn = null;
+        state.noteColumn = "";
+        state.rows = [];
+        state.previewIndex = 0;
+        if ($("batchCrispFeedback")) $("batchCrispFeedback").textContent = "";
+        updatePasteHeaderHint();
+        renderMergeTagChips();
+        renderRecipientsUI();
+        syncNoteBoxWithActiveRecipient();
+        refreshPreview();
+        persistRecipientsState();
+      });
+    }
 
     $("loadSampleBtn").addEventListener("click", () => {
       importCsvText(
@@ -1431,6 +1825,42 @@
     $("noteColSelect").addEventListener("change", remapColumns);
     $("recipientSearchInput").addEventListener("input", renderRecipientsUI);
     $("batchCrispNotesBtn").addEventListener("click", handleBatchCrispNotes);
+
+    if ($("saveAllNotesBtn")) {
+      $("saveAllNotesBtn").addEventListener("click", () => {
+        const map = loadSavedNotesMap();
+        let savedCount = 0;
+        for (const row of state.rows) {
+          const key = String(row.email || "").trim().toLowerCase();
+          const note = String(row.note || "").trim();
+          if (key && note) {
+            map[key] = note;
+            savedCount += 1;
+          }
+        }
+        saveSavedNotesMap(map);
+        persistRecipientsState();
+        renderRecipientsUI();
+        const fb = $("batchCrispFeedback");
+        if (fb) {
+          fb.textContent = `💾 Saved ${savedCount} note(s) to browser storage.`;
+          fb.className = "feedback-line feedback-ok";
+        }
+      });
+    }
+
+    if ($("clearSavedNotesBtn")) {
+      $("clearSavedNotesBtn").addEventListener("click", () => {
+        if (!confirm("Clear all saved per-email AI notes from browser storage?")) return;
+        localStorage.removeItem(NOTES_STORAGE_KEY);
+        renderRecipientsUI();
+        const fb = $("batchCrispFeedback");
+        if (fb) {
+          fb.textContent = "Cleared saved per-email AI notes.";
+          fb.className = "feedback-line muted-sm";
+        }
+      });
+    }
 
     $("prevRecipientBtn").addEventListener("click", () => {
       if (state.previewIndex > 0) {
@@ -1461,19 +1891,38 @@
         const activeRow = state.rows[state.previewIndex];
         activeRow.note = val;
         if (state.noteColumn && activeRow.data) activeRow.data[state.noteColumn] = val;
+        saveNoteForEmail(activeRow.email, val);
+        persistRecipientsState();
       } else {
         state.sampleLeadNote = val;
       }
       refreshPreview();
     });
     $("crispNoteBtn").addEventListener("click", handleCrispSingleNote);
+    if ($("saveSingleNoteBtn")) {
+      $("saveSingleNoteBtn").addEventListener("click", () => {
+        const rec = getActivePreviewRecipient();
+        const val = $("recipientNoteInput").value.trim();
+        if (!rec.email) {
+          $("crispNoteStatus").textContent = "Add an email address for this row before saving.";
+          return;
+        }
+        saveNoteForEmail(rec.email, val);
+        persistRecipientsState();
+        renderRecipientsUI();
+        $("crispNoteStatus").textContent = val ? `💾 Saved note for ${rec.email}` : `Cleared saved note for ${rec.email}`;
+        $("crispNoteStatus").className = val ? "feedback-ok" : "muted-sm";
+      });
+    }
     $("clearNoteBtn").addEventListener("click", () => {
       $("recipientNoteInput").value = "";
       if (state.rows.length) {
         const activeRow = state.rows[state.previewIndex];
         activeRow.note = "";
         if (state.noteColumn && activeRow.data) activeRow.data[state.noteColumn] = "";
+        saveNoteForEmail(activeRow.email, "");
         renderRecipientsUI();
+        persistRecipientsState();
       } else {
         state.sampleLeadNote = "";
       }
@@ -1539,6 +1988,7 @@
   setupEditor();
   renderMergeTagChips();
   bindEvents();
+  loadStoredRecipientsState();
   updateDeliverabilityHint();
   fetchServerConfig();
 })();

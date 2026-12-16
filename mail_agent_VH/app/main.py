@@ -14,7 +14,7 @@ from app.ai_crisper import AIOverrides, crisp_conference_note, crisp_notes_batch
 from app.campaigns import campaign_store
 from app.config import settings
 from app.csv_parser import decode_csv_bytes, parse_csv_text
-from app.mailer import ProviderOverrides, send_single_email, test_mail_connection
+from app.mailer import EmailAttachment, ProviderOverrides, send_single_email, test_mail_connection
 from app.templating import render_email
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -39,6 +39,8 @@ class CrispNoteRequest(BaseModel):
     email: str = ""
     event_name: str = "GITEX Summit in Dubai"
     include_company_addon: bool = True
+    preceding_context: str = ""
+    following_context: str = ""
     ai_overrides: AIOverrides | None = None
 
 
@@ -46,6 +48,8 @@ class CrispBatchRequest(BaseModel):
     items: list[dict[str, Any]]
     event_name: str = "GITEX Summit in Dubai"
     include_company_addon: bool = True
+    preceding_context: str = ""
+    following_context: str = ""
     ai_overrides: AIOverrides | None = None
 
 
@@ -72,6 +76,7 @@ class SendTestRequest(BaseModel):
     html_template: str
     sample_recipient: dict[str, Any]
     vary_greeting: bool = True
+    attachments: list[EmailAttachment] = Field(default_factory=list)
     provider_overrides: ProviderOverrides | None = None
 
 
@@ -86,6 +91,7 @@ class StartCampaignRequest(BaseModel):
     vary_greeting: bool = True
     warmup_pacing: bool = False
     batch_limit: int | None = None
+    attachments: list[EmailAttachment] = Field(default_factory=list)
     provider_overrides: ProviderOverrides | None = None
 
 
@@ -162,6 +168,8 @@ async def api_crisp_note(payload: CrispNoteRequest) -> dict[str, Any]:
             email=payload.email,
             event_name=payload.event_name,
             include_company_addon=payload.include_company_addon,
+            preceding_context=payload.preceding_context,
+            following_context=payload.following_context,
             overrides=payload.ai_overrides,
         )
     except Exception as exc:
@@ -175,6 +183,8 @@ async def api_crisp_notes_batch(payload: CrispBatchRequest) -> dict[str, Any]:
             payload.items,
             event_name=payload.event_name,
             include_company_addon=payload.include_company_addon,
+            preceding_context=payload.preceding_context,
+            following_context=payload.following_context,
             overrides=payload.ai_overrides,
         )
     except Exception as exc:
@@ -267,6 +277,7 @@ async def send_test(payload: SendTestRequest) -> dict[str, Any]:
             html_body=rendered["html"],
             text_body=rendered["text"],
             reply_to=payload.reply_to or payload.from_email,
+            attachments=payload.attachments,
             overrides=payload.provider_overrides,
         )
         return {"ok": True, "rendered": rendered, "provider_result": result}
@@ -295,6 +306,7 @@ async def create_campaign(payload: StartCampaignRequest) -> dict[str, Any]:
             vary_greeting=payload.vary_greeting,
             warmup_pacing=payload.warmup_pacing,
             batch_limit=payload.batch_limit,
+            attachments=payload.attachments,
             overrides=payload.provider_overrides,
         )
         return campaign.to_dict()

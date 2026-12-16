@@ -36,7 +36,9 @@
         <div class="header-actions">
           <button id="uploadCsvBtn" class="btn btn-primary btn-sm" type="button">Upload CSV</button>
           <button id="togglePasteCsvBtn" class="btn btn-secondary btn-sm" type="button">Paste CSV</button>
+          <button id="addRowBtn" class="btn btn-secondary btn-sm" type="button">+ Add Row</button>
           <button id="loadSampleBtn" class="btn btn-ghost btn-sm" type="button">Load Sample (5 leads)</button>
+          <button id="clearListBtn" class="btn btn-ghost btn-sm hidden" type="button">Clear List</button>
         </div>
       </div>
 
@@ -44,15 +46,15 @@
         <input id="csvFileInput" type="file" accept=".csv,text/csv" hidden />
         <div class="drop-zone-icon" aria-hidden="true">📄</div>
         <div class="drop-zone-title">Drop your CSV file here, or <span class="link-like">browse computer</span></div>
-        <div class="drop-zone-hint">Supports UTF-8 / Excel CSVs (e.g. 95–100 recipients with <code>firstname</code> and <code>email</code> columns)</div>
+        <div class="drop-zone-hint">Supports UTF-8 / Excel CSVs. When a list is already loaded, new CSV uploads append to the end without erasing existing rows.</div>
       </div>
 
       <div id="pasteCsvBox" class="paste-box hidden">
-        <label for="pasteCsvTextarea" class="field-label">Paste CSV rows (header row is fixed below)</label>
+        <label for="pasteCsvTextarea" class="field-label">Paste CSV rows (appends to the end of your uploaded list without erasing existing rows)</label>
         <div class="paste-csv-shell">
           <div class="paste-header-bar">
             <code id="pasteFixedHeader">firstname,email,company</code>
-            <span class="paste-header-badge">Fixed header</span>
+            <span class="paste-header-badge">Expected columns</span>
           </div>
           <textarea
             id="pasteCsvTextarea"
@@ -63,8 +65,12 @@
           ></textarea>
         </div>
         <div class="paste-actions">
-          <button id="parsePastedCsvBtn" class="btn btn-primary btn-sm" type="button">Import Pasted CSV</button>
+          <button id="parsePastedCsvBtn" class="btn btn-primary btn-sm" type="button">Add / Import CSV Rows</button>
           <button id="cancelPasteCsvBtn" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+          <label class="ai-addon-toggle" style="margin:0 0 0 8px;">
+            <input id="replaceExistingCsvCheckbox" type="checkbox" />
+            Replace existing list instead of appending
+          </label>
         </div>
       </div>
 
@@ -90,7 +96,11 @@
 
         <div class="summary-strip-row">
           <div class="summary-strip" id="csvSummaryStrip"></div>
-          <button id="batchCrispNotesBtn" class="btn btn-secondary btn-sm hidden" type="button">✨ AI Crisp All CSV Notes</button>
+          <div class="header-actions">
+            <button id="batchCrispNotesBtn" class="btn btn-secondary btn-sm hidden" type="button">✨ AI Crisp All CSV Notes</button>
+            <button id="saveAllNotesBtn" class="btn btn-secondary btn-sm hidden" type="button" title="Save all current notes per email in browser storage">💾 Save All Notes</button>
+            <button id="clearSavedNotesBtn" class="btn btn-ghost btn-sm hidden" type="button" title="Remove saved per-email AI notes from browser storage">Clear Saved Notes</button>
+          </div>
         </div>
         <div id="batchCrispFeedback" class="feedback-line"></div>
 
@@ -149,7 +159,7 @@
             id="subjectInput"
             type="text"
             spellcheck="false"
-            value="Great meeting you at GITEX Dubai, {{firstname|there}} — Virtualizing Humans"
+            value="Great connecting at GITEX Dubai, {{firstname|there}} — VirtualizingHumans.ai"
             placeholder="Email subject..."
           />
         </div>
@@ -157,15 +167,18 @@
         <div class="field">
           <div class="label-with-tools">
             <label class="field-label">Email Body</label>
-            <div class="merge-tags-bar" id="mergeTagsBar">
+            <div class="merge-tags-bar" id="templatePresetsBar">
               <span class="muted-sm">Preset:</span>
-              <button class="chip-btn" type="button" id="presetWarmupBtn" title="Short conversational intro without spam-trigger words">Warm-Up (Inbox Safe)</button>
-              <button class="chip-btn" type="button" id="presetFullMspBtn" title="Complete 10-service CheckRed Security MSP overview">Full 10-Service</button>
-              <span class="muted-sm" style="margin-left:4px;">Tag:</span>
-              <button class="chip-btn" type="button" data-tag="firstname">{{firstname}}</button>
-              <button class="chip-btn" type="button" data-tag="company">{{company}}</button>
-              <button class="chip-btn" type="button" data-tag="note">{{note}}</button>
+              <button class="chip-btn" type="button" id="presetDraft2Btn" title="VirtualizingHumans.ai AI Agents &amp; SABER Security draft (Draft 2)">Draft 2 (AI Agents)</button>
+              <button class="chip-btn" type="button" id="presetDraft1Btn" title="CheckRed Security MSP 10-service one-pager (Draft 1)">Draft 1 (MSP)</button>
+              <button class="chip-btn" type="button" id="presetWarmupBtn" title="Short conversational warm-up intro">Warm-Up</button>
             </div>
+          </div>
+          <div class="merge-tags-bar" id="mergeTagsBar" style="margin-bottom: 6px;">
+            <span class="muted-sm">Insert tag:</span>
+            <button class="chip-btn" type="button" data-tag="firstname">{{firstname}}</button>
+            <button class="chip-btn" type="button" data-tag="company">{{company}}</button>
+            <button class="chip-btn" type="button" data-tag="note">{{note}}</button>
           </div>
 
           <div class="editor-shell">
@@ -187,7 +200,7 @@
               class="rich-editor"
               contenteditable="true"
               spellcheck="false"
-            ><p>Hi {{firstname|there}},</p><p>Thanks for stopping by the <strong>Virtualizing Humans</strong> stall at <strong>GITEX Dubai</strong>, it was a pleasure meeting you. Sending this quick note so you have a one-page view of what we do and where we might be useful to you.</p><p>{{note}}</p><p>At <strong>Virtualizing Humans</strong>, we run cybersecurity as a fully managed service for enterprises. That means we monitor, identify, manage and mitigate risk across your cloud infrastructure, SaaS applications, DNS, email, digital identities and external digital assets, all from a single pane of glass. Our managed service is powered by <strong>CheckRed Security</strong>, so you get an enterprise grade platform behind you without needing to staff or operate it yourself.</p><p>A quick view of what we deliver as your MSP:</p><p><strong>1. SaaS Security Posture Management (SSPM)</strong><br>We monitor and secure your SaaS stack, including Microsoft 365, Salesforce and other enterprise platforms, by identifying misconfigurations, excessive permissions, vulnerabilities and compliance gaps.</p><p><strong>2. DNS Security Posture Management (DNSPM)</strong><br>We watch your DNS infrastructure, domains and configurations for vulnerabilities, misconfigurations, suspicious changes and DNS based threats.</p><p><strong>3. Cloud Native Application Protection (CNAPP)</strong><br>Full visibility and posture management across AWS, Azure and your cloud native environments, with continuous tracking of misconfigurations, workload risks and identity exposures.</p><p><strong>4. DDoS Protection Management (DDoSPM)</strong><br>We assess your DDoS exposure, monitor attack risks, and benchmark the resilience of your internet facing infrastructure and services.</p><p><strong>5. Email Security</strong><br>We protect your enterprise email environment against phishing, spoofing, malicious attachments, impersonation and email based threats.</p><p><strong>6. Compliance Management</strong><br>Centralized dashboards, risk assessments and continuous monitoring against the regulatory and security frameworks that apply to your business.</p><p><strong>7. Certificate Management</strong><br>We monitor your digital certificates, SSL and TLS expiry, validity and configuration risks, so certificate related outages and exposures do not surprise you.</p><p><strong>8. Post Quantum Cryptography Monitoring (PQC)</strong><br>We help you assess cryptographic exposure, identify vulnerable encryption dependencies and prepare for migration toward quantum resistant cryptography.</p><p><strong>9. Brand Identity Protection</strong><br>Continuous monitoring of your digital brand exposure, including domain impersonation, fraudulent websites, phishing domains and brand abuse that can affect customer trust and corporate reputation.</p><p><strong>10. One Platform, Multiple Services, White Label and OEM Ready</strong><br>If you are an MSSP, SI or OEM, we offer the full stack (CNAPP, SSPM, DNSPM, DDoSPM, Email Security, Compliance, Certificate Management, PQC Monitoring and Brand Identity Protection) under your own brand.</p><p>If any of the above lines up with what you are working on, happy to set up a short call and go deeper on the pieces that matter most to you. Reply to this email or reach us at <a href="mailto:askus@virtualizinghumans.ai">askus@virtualizinghumans.ai</a> and we will take it from there.</p><p>Good to have met you,</p><p>The Virtualizing Humans Team</p></div>
+            ><p>Hi {{firstname|there}},</p><p>Thank you for taking the time to visit our stall at <strong>GITEX Dubai</strong>. It was a pleasure connecting with you and learning about your interests.</p><p>{{note}}</p><p>At <strong>VirtualizingHumans.ai</strong>, we build and secure role-based AI agents for organisations of every size, from small teams and growing businesses to large enterprises. Each agent is designed to do a specific job in your organisation, much like a team member. It handles the routine, repetitive work of that role, and your people stay in charge of the decisions that need judgment.</p><p>What sets us apart is that we bring AI agent platform development and agentic security together. Through our <strong>SABER</strong> platform, we help organisations build and customise AI agents, with capabilities spanning agent red teaming, runtime security, AI observability and end to end Non Human Identity security. This enables organisations to automate operational workflows while keeping their agents, actions and identities secure.</p><p>We would be glad to continue our conversation and explore how these capabilities could be relevant to your organisation. Please let us know a convenient time to connect.</p><p>Looking forward to staying in touch.</p><p>Best regards,<br>Team VirtualizingHumans.ai<br><a href="mailto:askus@virtualizinghumans.ai">askus@virtualizinghumans.ai</a><br><a href="https://virtualizinghumans.ai">virtualizinghumans.ai</a></p></div>
 
             <textarea id="htmlSourceEditor" class="html-source hidden" rows="12" spellcheck="false"></textarea>
           </div>
@@ -197,6 +210,17 @@
             <input id="varyGreetingCheckbox" type="checkbox" checked />
             Auto-vary greeting &amp; opening line per recipient (anti-spam)
           </label>
+        </div>
+
+        <div class="field attachments-box" id="attachmentsDropZone">
+          <div class="label-with-tools">
+            <label class="field-label">Attachments (Optional)</label>
+            <button id="addAttachmentBtn" class="chip-btn" type="button">📎 Add Attachment</button>
+          </div>
+          <input id="attachmentsInput" type="file" multiple class="hidden" />
+          <div id="attachmentsList" class="attachments-list">
+            <span class="muted-sm">No files attached. Drag &amp; drop files here or click Add Attachment (max 10 MB/file, 20 MB total).</span>
+          </div>
         </div>
       </div>
 
@@ -238,6 +262,7 @@
           <div id="companyResearchInfo" class="company-research-pill hidden"></div>
           <div class="ai-note-actions">
             <button id="crispNoteBtn" class="btn btn-primary btn-sm" type="button">✨ Crisp Note with AI</button>
+            <button id="saveSingleNoteBtn" class="btn btn-secondary btn-sm" type="button" title="Save this recipient's note in browser storage">💾 Save Note</button>
             <button id="clearNoteBtn" class="btn btn-ghost btn-sm" type="button">Clear Note</button>
             <span id="crispNoteStatus" class="muted-sm"></span>
           </div>
@@ -250,6 +275,7 @@
             <div><span class="meta-k">From:</span> <span id="previewFrom"></span></div>
             <div><span class="meta-k">To:</span> <span id="previewTo"></span></div>
             <div><span class="meta-k">Subject:</span> <strong id="previewSubject"></strong></div>
+            <div id="previewAttachmentsRow" class="hidden"><span class="meta-k">Files:</span> <span id="previewAttachments"></span></div>
           </div>
           <div id="previewBody" class="email-preview-body"></div>
         </div>

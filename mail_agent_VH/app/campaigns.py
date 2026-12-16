@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.config import settings
-from app.mailer import MailSession, ProviderOverrides, ResolvedMailConfig
+from app.mailer import EmailAttachment, MailSession, ProviderOverrides, ResolvedMailConfig, validate_attachments
 from app.templating import render_email
 
 
@@ -55,6 +55,7 @@ class Campaign:
     vary_greeting: bool = True
     warmup_pacing: bool = False
     batch_limit: int | None = None
+    attachments: list[EmailAttachment] = field(default_factory=list)
     recipients: list[RecipientResult] = field(default_factory=list)
     status: str = "queued"  # queued | sending | completed | completed_with_errors | failed | cancelled
     created_at: str = field(default_factory=_utc_now_iso)
@@ -89,6 +90,7 @@ class Campaign:
             "created_at": self.created_at,
             "completed_at": self.completed_at,
             "fatal_error": self.fatal_error,
+            "attachments": [{"filename": a.clean_filename(), "content_type": a.content_type} for a in self.attachments],
             "counts": self.counts(),
             "recipients": [r.to_dict() for r in self.recipients],
         }
@@ -141,6 +143,7 @@ class CampaignStore:
         vary_greeting: bool = True,
         warmup_pacing: bool = False,
         batch_limit: int | None = None,
+        attachments: list[EmailAttachment] | None = None,
         overrides: ProviderOverrides | None = None,
     ) -> Campaign:
         if not recipients_payload:
@@ -152,6 +155,7 @@ class CampaignStore:
         if batch_limit is not None and batch_limit < 1:
             raise ValueError("Warm-up batch limit must be at least 1.")
 
+        validated_attachments = validate_attachments(attachments)
         resolved_cfg = ResolvedMailConfig.resolve(overrides)
         resolved_cfg.validate_for_sending()
 
@@ -188,6 +192,7 @@ class CampaignStore:
             vary_greeting=vary_greeting,
             warmup_pacing=warmup_pacing,
             batch_limit=batch_limit,
+            attachments=validated_attachments,
             recipients=recipient_results,
             status="queued",
         )
@@ -242,6 +247,7 @@ class CampaignStore:
                             html_body=rendered["html"],
                             text_body=rendered["text"],
                             reply_to=campaign.reply_to,
+                            attachments=campaign.attachments,
                         )
                         recipient.status = "sent"
                         recipient.sent_at = _utc_now_iso()
