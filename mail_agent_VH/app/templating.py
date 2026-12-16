@@ -182,7 +182,7 @@ class _HTMLToTextParser(HTMLParser):
         elif tag == "a":
             text = "".join(self._link_text).strip()
             href = (self._in_href or "").strip()
-            if href and href != text:
+            if href and href != text and href != f"mailto:{text}":
                 self.parts.append(f"{text} ({href})" if text else href)
             else:
                 self.parts.append(text)

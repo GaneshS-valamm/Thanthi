@@ -539,3 +539,42 @@ def test_50_row_crm_csv_extracts_firstname_company_and_extra_tags() -> None:
         assert "Dear Nandini," in previews[0]["html"]
         assert "Nandini Sharma (Head of AI Partnerships, Partnerships) from Valamm.ai." in previews[0]["html"]
         assert previews[49]["subject"] == "Deepak — Managing Director at Summit Enterprise AI"
+
+
+def test_default_ui_template_renders_msp_one_pager_with_placeholders() -> None:
+    import re
+    from pathlib import Path
+
+    index_html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text(encoding="utf-8")
+    subj_match = re.search(r'id="subjectInput"[^>]*value="([^"]+)"', index_html)
+    body_match = re.search(r'id="richEditor"[^>]*>(.*?)</div>\s*<textarea', index_html, re.S)
+    assert subj_match is not None
+    assert body_match is not None
+
+    subject_tmpl = subj_match.group(1)
+    html_tmpl = body_match.group(1)
+
+    rendered = render_email(
+        subject_tmpl,
+        html_tmpl,
+        {"row_index": 1, "firstname": "Nandini", "email": "nandini@acme.com", "note": "", "data": {}},
+        vary_greeting=False,
+    )
+    assert rendered["subject"] == "Great meeting you at GITEX Dubai, Nandini — Virtualizing Humans"
+    assert rendered["missing_placeholders"] == []
+    assert "<p>Hi Nandini,</p>" in rendered["html"]
+    assert "<p></p>" not in rendered["html"]
+    assert "CheckRed Security" in rendered["text"]
+    assert "10. One Platform, Multiple Services, White Label and OEM Ready" in rendered["text"]
+    assert "askus@virtualizinghumans.ai (mailto:" not in rendered["text"]
+    assert "askus@virtualizinghumans.ai" in rendered["text"]
+
+    fallback_rendered = render_email(
+        subject_tmpl,
+        html_tmpl,
+        {"row_index": 2, "firstname": "", "email": "team@acme.com", "note": "Asked about CNAPP.", "data": {}},
+        vary_greeting=False,
+    )
+    assert fallback_rendered["subject"] == "Great meeting you at GITEX Dubai, there — Virtualizing Humans"
+    assert "<p>Hi there,</p>" in fallback_rendered["html"]
+    assert "Asked about CNAPP." in fallback_rendered["html"]
