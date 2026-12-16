@@ -46,7 +46,7 @@ class ResolvedMailConfig:
     def resolve(cls, overrides: ProviderOverrides | None = None) -> "ResolvedMailConfig":
         ov = overrides or ProviderOverrides()
         return cls(
-            provider=(ov.provider or settings.mail_provider or "smtp").strip().lower(),
+            provider=(ov.provider or settings.mail_provider or "resend").strip().lower(),
             smtp_host=(ov.smtp_host or settings.smtp_host or "").strip(),
             smtp_port=ov.smtp_port or settings.smtp_port,
             smtp_username=(ov.smtp_username or settings.smtp_username or "").strip(),
@@ -139,12 +139,25 @@ async def _send_via_resend(
     if reply_to and reply_to.strip():
         payload["reply_to"] = reply_to.strip()
 
-    resp = await http_client.post(
-        "https://api.resend.com/emails",
-        headers={"Authorization": f"Bearer {cfg.resend_api_key}", "Content-Type": "application/json"},
-        json=payload,
-        timeout=25.0,
-    )
+    headers = {"Authorization": f"Bearer {cfg.resend_api_key}", "Content-Type": "application/json"}
+    resp: httpx.Response | None = None
+    for attempt in range(3):
+        resp = await http_client.post(
+            "https://api.resend.com/emails",
+            headers=headers,
+            json=payload,
+            timeout=25.0,
+        )
+        if resp.status_code != 429 or attempt == 2:
+            break
+        retry_after = resp.headers.get("Retry-After", "").strip()
+        try:
+            wait_s = min(5.0, max(0.6, float(retry_after)))
+        except ValueError:
+            wait_s = 1.0 * (attempt + 1)
+        await asyncio.sleep(wait_s)
+
+    assert resp is not None
     if resp.status_code >= 400:
         raise RuntimeError(f"Resend API error ({resp.status_code}): {resp.text}")
     return resp.json()
@@ -285,6 +298,12 @@ async def test_mail_connection(overrides: ProviderOverrides | None = None) -> di
                 headers={"Authorization": f"Bearer {cfg.resend_api_key}"},
                 timeout=15.0,
             )
+            if resp.status_code == 401 and "only send emails" in resp.text.lower():
+                return {
+                    "ok": True,
+                    "provider": "resend",
+                    "message": "Resend sending-only API key configured (ready to send).",
+                }
             if resp.status_code >= 400:
                 raise RuntimeError(f"Resend auth failed ({resp.status_code}): {resp.text}")
         return {"ok": True, "provider": "resend", "message": "Resend API key verified."}

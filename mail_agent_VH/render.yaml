@@ -14,9 +14,9 @@ services:
       - key: DEFAULT_REPLY_TO
         value: askus@virtualizinghumans.ai
       - key: MAIL_PROVIDER
-        value: smtp
+        value: resend
       - key: SEND_DELAY_SECONDS
-        value: "2"
+        value: "1"
       - key: SMTP_HOST
         value: smtp.hostinger.com
       - key: SMTP_PORT
@@ -30,6 +30,8 @@ services:
       - key: SMTP_PASSWORD
         sync: false
       - key: RESEND_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
         sync: false
       - key: SENDGRID_API_KEY
         sync: false

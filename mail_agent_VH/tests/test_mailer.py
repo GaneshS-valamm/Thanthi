@@ -112,6 +112,47 @@ def test_resend_provider_payload_via_mock(monkeypatch: Any) -> None:
     assert "askus@virtualizinghumans.ai" in captured["json"]["from"]
 
 
+def test_resend_retries_rate_limit_and_accepts_sending_only_key(monkeypatch: Any) -> None:
+    import asyncio
+    from app.config import Settings
+    from app.mailer import test_mail_connection
+
+    monkeypatch.delenv("MAIL_PROVIDER", raising=False)
+    assert Settings.from_env().mail_provider == "resend"
+
+    attempts = {"count": 0}
+
+    async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.01"}, json={"message": "Rate limit"})
+        return httpx.Response(200, json={"id": "re_retry_ok"})
+
+    async def fake_get(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        return httpx.Response(401, json={"message": "This API key is restricted to only send emails"})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    res = asyncio.run(
+        send_single_email(
+            from_name="Virtualizing Humans",
+            from_email="askus@virtualizinghumans.ai",
+            to_email="nandini@example.com",
+            subject="Hi",
+            html_body="<p>Hi</p>",
+            text_body="Hi",
+            overrides=ProviderOverrides(provider="resend", resend_api_key="re_send_only"),
+        )
+    )
+    assert res["id"] == "re_retry_ok"
+    assert attempts["count"] == 2
+
+    conn = asyncio.run(test_mail_connection(ProviderOverrides(provider="resend", resend_api_key="re_send_only")))
+    assert conn["ok"] is True
+    assert conn["provider"] == "resend"
+
+
 def test_provider_validation_errors() -> None:
     cfg = ResolvedMailConfig(
         provider="smtp",

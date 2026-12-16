@@ -120,7 +120,7 @@
   }
 
   function effectiveProvider() {
-    return state.providerSettings.provider || (state.serverConfig && state.serverConfig.mail_provider) || "smtp";
+    return state.providerSettings.provider || (state.serverConfig && state.serverConfig.mail_provider) || "resend";
   }
 
   function updateProviderBadge() {
@@ -216,7 +216,7 @@
     $("delaySecondsInput").value = cfg.send_delay_seconds ?? 0.5;
 
     if (!state.providerSettings.provider) {
-      state.providerSettings.provider = cfg.mail_provider || "smtp";
+      state.providerSettings.provider = cfg.mail_provider || "resend";
       state.providerSettings.smtp_host = cfg.smtp_host || "";
       state.providerSettings.smtp_port = cfg.smtp_port || 587;
       state.providerSettings.smtp_username = cfg.smtp_username || "";
