@@ -216,20 +216,18 @@ def test_api_end_to_end_dry_run_campaign() -> None:
         assert "Nandini,nandini@example.com,sent" in report.text
 
 
-def test_secrets_file_base64_password_resolution(tmp_path: Any, monkeypatch: Any) -> None:
+def test_settings_load_secrets_directly_from_env(monkeypatch: Any) -> None:
     from app.config import Settings
-    from scripts.encode_secret import save_encoded_secret
 
-    secrets_file = tmp_path / ".secrets"
-    save_encoded_secret("SMTP_PASSWORD_B64", "S#cretP@ss!2026", secrets_path=secrets_file)
-
-    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
-    monkeypatch.delenv("SMTP_PASSWORD_B64", raising=False)
-    monkeypatch.setenv("SECRETS_FILE", str(secrets_file))
+    monkeypatch.setenv("SMTP_PASSWORD", "S#cretP@ss!2026")
+    monkeypatch.setenv("SMTP_PASSWORD_B64", "not-valid-base64!!!")
+    monkeypatch.setenv("RESEND_API_KEY", "re_env_key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gem_env_key")
 
     loaded = Settings.from_env()
     assert loaded.smtp_password == "S#cretP@ss!2026"
-    assert "S#cretP@ss!2026" not in secrets_file.read_text(encoding="utf-8")
+    assert loaded.resend_api_key == "re_env_key"
+    assert loaded.gemini_api_key == "gem_env_key"
 
 
 def test_optional_conference_note_templating_and_csv_detection() -> None:
