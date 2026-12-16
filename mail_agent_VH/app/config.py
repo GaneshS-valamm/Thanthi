@@ -9,7 +9,33 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+RENDER_SECRETS_DIR = Path("/etc/secrets")
 load_dotenv(BASE_DIR / ".env")
+load_dotenv(RENDER_SECRETS_DIR / ".env")
+
+
+def _get_env(*keys: str, default: str = "") -> str:
+    """Read the first non-empty env var, tolerating whitespace in key names or Render secret files."""
+    for key in keys:
+        val = os.getenv(key)
+        if val is not None and val != "":
+            return val
+
+    normalized = {k.strip().upper(): v for k, v in os.environ.items() if v != ""}
+    for key in keys:
+        val = normalized.get(key.upper())
+        if val is not None and val != "":
+            return val
+
+    if RENDER_SECRETS_DIR.is_dir():
+        for key in keys:
+            secret_file = RENDER_SECRETS_DIR / key
+            if secret_file.is_file():
+                text = secret_file.read_text(encoding="utf-8").strip()
+                if text:
+                    return text
+
+    return default
 
 
 def _parse_bool(value: str | None, default: bool = False) -> bool:
@@ -66,30 +92,30 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
-            default_from_name=os.getenv("DEFAULT_FROM_NAME", "Virtualizing Humans"),
-            default_from_email=os.getenv("DEFAULT_FROM_EMAIL", "askus@virtualizinghumans.ai"),
-            default_reply_to=os.getenv("DEFAULT_REPLY_TO", "askus@virtualizinghumans.ai"),
-            mail_provider=os.getenv("MAIL_PROVIDER", "smtp").strip().lower() or "smtp",
-            smtp_host=os.getenv("SMTP_HOST", "smtp.hostinger.com").strip(),
-            smtp_port=_parse_int(os.getenv("SMTP_PORT"), 465),
-            smtp_username=os.getenv("SMTP_USERNAME", "askus@virtualizinghumans.ai").strip(),
-            smtp_password=os.getenv("SMTP_PASSWORD", ""),
-            smtp_use_tls=_parse_bool(os.getenv("SMTP_USE_TLS"), False),
-            smtp_use_ssl=_parse_bool(os.getenv("SMTP_USE_SSL"), True),
-            resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
-            sendgrid_api_key=os.getenv("SENDGRID_API_KEY", "").strip(),
-            send_delay_seconds=max(0.0, _parse_float(os.getenv("SEND_DELAY_SECONDS"), 0.5)),
-            max_recipients_per_campaign=max(1, _parse_int(os.getenv("MAX_RECIPIENTS_PER_CAMPAIGN"), 500)),
-            ai_provider=os.getenv("AI_PROVIDER", "auto").strip().lower() or "auto",
-            gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
-            vertex_project_id=os.getenv("VERTEX_PROJECT_ID", "").strip(),
-            vertex_location=os.getenv("VERTEX_LOCATION", "us-central1").strip(),
-            vertex_model=os.getenv("VERTEX_MODEL", "gemini-3.5-flash-lite").strip(),
-            vertex_api_key=os.getenv("VERTEX_API_KEY", "").strip(),
-            vertex_access_token=os.getenv("VERTEX_ACCESS_TOKEN", "").strip(),
-            openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-            openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip(),
+            default_from_name=_get_env("DEFAULT_FROM_NAME", default="Virtualizing Humans"),
+            default_from_email=_get_env("DEFAULT_FROM_EMAIL", default="askus@virtualizinghumans.ai"),
+            default_reply_to=_get_env("DEFAULT_REPLY_TO", default="askus@virtualizinghumans.ai"),
+            mail_provider=_get_env("MAIL_PROVIDER", default="smtp").strip().lower() or "smtp",
+            smtp_host=_get_env("SMTP_HOST", default="smtp.hostinger.com").strip(),
+            smtp_port=_parse_int(_get_env("SMTP_PORT"), 465),
+            smtp_username=_get_env("SMTP_USERNAME", "SMTP_USER", "MAIL_USERNAME", default="askus@virtualizinghumans.ai").strip(),
+            smtp_password=_get_env("SMTP_PASSWORD", "SMTP_PASS", "MAIL_PASSWORD", "EMAIL_PASSWORD"),
+            smtp_use_tls=_parse_bool(_get_env("SMTP_USE_TLS") or None, False),
+            smtp_use_ssl=_parse_bool(_get_env("SMTP_USE_SSL") or None, True),
+            resend_api_key=_get_env("RESEND_API_KEY").strip(),
+            sendgrid_api_key=_get_env("SENDGRID_API_KEY").strip(),
+            send_delay_seconds=max(0.0, _parse_float(_get_env("SEND_DELAY_SECONDS"), 0.5)),
+            max_recipients_per_campaign=max(1, _parse_int(_get_env("MAX_RECIPIENTS_PER_CAMPAIGN"), 500)),
+            ai_provider=_get_env("AI_PROVIDER", default="auto").strip().lower() or "auto",
+            gemini_api_key=_get_env("GEMINI_API_KEY").strip(),
+            gemini_model=_get_env("GEMINI_MODEL", default="gemini-3.5-flash-lite").strip(),
+            vertex_project_id=_get_env("VERTEX_PROJECT_ID").strip(),
+            vertex_location=_get_env("VERTEX_LOCATION", default="us-central1").strip(),
+            vertex_model=_get_env("VERTEX_MODEL", default="gemini-3.5-flash-lite").strip(),
+            vertex_api_key=_get_env("VERTEX_API_KEY").strip(),
+            vertex_access_token=_get_env("VERTEX_ACCESS_TOKEN").strip(),
+            openai_api_key=_get_env("OPENAI_API_KEY").strip(),
+            openai_model=_get_env("OPENAI_MODEL", default="gpt-4o-mini").strip(),
         )
 
     def to_public_dict(self) -> dict:

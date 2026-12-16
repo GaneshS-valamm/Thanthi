@@ -21,8 +21,8 @@
       smtp_port: "",
       smtp_username: "",
       smtp_password: "",
-      smtp_use_tls: true,
-      smtp_use_ssl: false,
+      smtp_use_tls: null,
+      smtp_use_ssl: null,
       resend_api_key: "",
       sendgrid_api_key: "",
     },
@@ -76,8 +76,8 @@
     if (p.smtp_port) payload.smtp_port = Number(p.smtp_port);
     if (p.smtp_username) payload.smtp_username = p.smtp_username;
     if (p.smtp_password) payload.smtp_password = p.smtp_password;
-    payload.smtp_use_tls = Boolean(p.smtp_use_tls);
-    payload.smtp_use_ssl = Boolean(p.smtp_use_ssl);
+    if (typeof p.smtp_use_tls === "boolean") payload.smtp_use_tls = p.smtp_use_tls;
+    if (typeof p.smtp_use_ssl === "boolean") payload.smtp_use_ssl = p.smtp_use_ssl;
     if (p.resend_api_key) payload.resend_api_key = p.resend_api_key;
     if (p.sendgrid_api_key) payload.sendgrid_api_key = p.sendgrid_api_key;
     return payload;
@@ -1191,13 +1191,14 @@
   function openSettingsModal() {
     const ps = state.providerSettings;
     const ai = state.aiSettings;
+    const cfg = state.serverConfig || {};
     $("providerSelect").value = effectiveProvider();
-    $("smtpHostInput").value = ps.smtp_host || "";
-    $("smtpPortInput").value = ps.smtp_port || 465;
-    $("smtpUserInput").value = ps.smtp_username || "";
+    $("smtpHostInput").value = ps.smtp_host || cfg.smtp_host || "";
+    $("smtpPortInput").value = ps.smtp_port || cfg.smtp_port || 465;
+    $("smtpUserInput").value = ps.smtp_username || cfg.smtp_username || "";
     $("smtpPassInput").value = ps.smtp_password || "";
-    $("smtpTlsCheckbox").checked = Boolean(ps.smtp_use_tls);
-    $("smtpSslCheckbox").checked = Boolean(ps.smtp_use_ssl);
+    $("smtpTlsCheckbox").checked = typeof ps.smtp_use_tls === "boolean" ? ps.smtp_use_tls : Boolean(cfg.smtp_use_tls);
+    $("smtpSslCheckbox").checked = typeof ps.smtp_use_ssl === "boolean" ? ps.smtp_use_ssl : (cfg.smtp_use_ssl ?? true);
     $("resendKeyInput").value = ps.resend_api_key || "";
     $("sendgridKeyInput").value = ps.sendgrid_api_key || "";
 

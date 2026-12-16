@@ -216,7 +216,8 @@ def test_api_end_to_end_dry_run_campaign() -> None:
         assert "Nandini,nandini@example.com,sent" in report.text
 
 
-def test_settings_load_secrets_directly_from_env(monkeypatch: Any) -> None:
+def test_settings_load_secrets_directly_from_env(tmp_path: Any, monkeypatch: Any) -> None:
+    import app.config as config_mod
     from app.config import Settings
 
     monkeypatch.setenv("SMTP_PASSWORD", "S#cretP@ss!2026")
@@ -228,6 +229,18 @@ def test_settings_load_secrets_directly_from_env(monkeypatch: Any) -> None:
     assert loaded.smtp_password == "S#cretP@ss!2026"
     assert loaded.resend_api_key == "re_env_key"
     assert loaded.gemini_api_key == "gem_env_key"
+
+    # Supports whitespace-padded keys or Render Secret Files under /etc/secrets/
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    monkeypatch.setenv(" SMTP_PASS ", "AliasPass123")
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "SENDGRID_API_KEY").write_text("SG.file_key\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "RENDER_SECRETS_DIR", secrets_dir)
+
+    loaded_fallback = Settings.from_env()
+    assert loaded_fallback.smtp_password == "AliasPass123"
+    assert loaded_fallback.sendgrid_api_key == "SG.file_key"
 
 
 def test_optional_conference_note_templating_and_csv_detection() -> None:
