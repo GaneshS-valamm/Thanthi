@@ -56,6 +56,79 @@
     );
   }
 
+  const WARMUP_TEMPLATE = {
+    subject: "Great meeting you at GITEX Dubai, {{firstname|there}}",
+    html:
+      '<p>Hi {{firstname|there}},</p>' +
+      '<p>Thanks for stopping by the <strong>Virtualizing Humans</strong> booth at <strong>GITEX Dubai</strong> — it was great meeting you.</p>' +
+      '<p>{{note}}</p>' +
+      '<p>Following up briefly on what we shared: at <strong>Virtualizing Humans</strong>, we run cloud, SaaS, email, and DNS management as a fully managed service for {{company|your team}}, powered by the <strong>CheckRed</strong> platform — giving your team enterprise-grade visibility without having to staff or operate another tool yourselves.</p>' +
+      '<p>If you are exploring ways to simplify cloud and SaaS operations this quarter, I would be glad to share our short one-page overview or jump on a quick 15-minute call. Just reply here or write to <a href="mailto:askus@virtualizinghumans.ai">askus@virtualizinghumans.ai</a>.</p>' +
+      '<p>Good to have met you,</p>' +
+      '<p>The Virtualizing Humans Team</p>',
+  };
+
+  const FULL_MSP_TEMPLATE = {
+    subject: "Great meeting you at GITEX Dubai, {{firstname|there}} — Virtualizing Humans",
+    html:
+      '<p>Hi {{firstname|there}},</p>' +
+      '<p>Thanks for stopping by the <strong>Virtualizing Humans</strong> stall at <strong>GITEX Dubai</strong>, it was a pleasure meeting you. Sending this quick note so you have a one-page view of what we do and where we might be useful to you.</p>' +
+      '<p>{{note}}</p>' +
+      '<p>At <strong>Virtualizing Humans</strong>, we run cybersecurity as a fully managed service for enterprises. That means we monitor, identify, manage and mitigate risk across your cloud infrastructure, SaaS applications, DNS, email, digital identities and external digital assets, all from a single pane of glass. Our managed service is powered by <strong>CheckRed Security</strong>, so you get an enterprise grade platform behind you without needing to staff or operate it yourself.</p>' +
+      '<p>A quick view of what we deliver as your MSP:</p>' +
+      '<p><strong>1. SaaS Security Posture Management (SSPM)</strong><br>We monitor and secure your SaaS stack, including Microsoft 365, Salesforce and other enterprise platforms, by identifying misconfigurations, excessive permissions, vulnerabilities and compliance gaps.</p>' +
+      '<p><strong>2. DNS Security Posture Management (DNSPM)</strong><br>We watch your DNS infrastructure, domains and configurations for vulnerabilities, misconfigurations, suspicious changes and DNS based threats.</p>' +
+      '<p><strong>3. Cloud Native Application Protection (CNAPP)</strong><br>Full visibility and posture management across AWS, Azure and your cloud native environments, with continuous tracking of misconfigurations, workload risks and identity exposures.</p>' +
+      '<p><strong>4. DDoS Protection Management (DDoSPM)</strong><br>We assess your DDoS exposure, monitor attack risks, and benchmark the resilience of your internet facing infrastructure and services.</p>' +
+      '<p><strong>5. Email Security</strong><br>We protect your enterprise email environment against phishing, spoofing, malicious attachments, impersonation and email based threats.</p>' +
+      '<p><strong>6. Compliance Management</strong><br>Centralized dashboards, risk assessments and continuous monitoring against the regulatory and security frameworks that apply to your business.</p>' +
+      '<p><strong>7. Certificate Management</strong><br>We monitor your digital certificates, SSL and TLS expiry, validity and configuration risks, so certificate related outages and exposures do not surprise you.</p>' +
+      '<p><strong>8. Post Quantum Cryptography Monitoring (PQC)</strong><br>We help you assess cryptographic exposure, identify vulnerable encryption dependencies and prepare for migration toward quantum resistant cryptography.</p>' +
+      '<p><strong>9. Brand Identity Protection</strong><br>Continuous monitoring of your digital brand exposure, including domain impersonation, fraudulent websites, phishing domains and brand abuse that can affect customer trust and corporate reputation.</p>' +
+      '<p><strong>10. One Platform, Multiple Services, White Label and OEM Ready</strong><br>If you are an MSSP, SI or OEM, we offer the full stack (CNAPP, SSPM, DNSPM, DDoSPM, Email Security, Compliance, Certificate Management, PQC Monitoring and Brand Identity Protection) under your own brand.</p>' +
+      '<p>If any of the above lines up with what you are working on, happy to set up a short call and go deeper on the pieces that matter most to you. Reply to this email or reach us at <a href="mailto:askus@virtualizinghumans.ai">askus@virtualizinghumans.ai</a> and we will take it from there.</p>' +
+      '<p>Good to have met you,</p>' +
+      '<p>The Virtualizing Humans Team</p>',
+  };
+
+  const SPAM_TRIGGER_TERMS = [
+    "phishing",
+    "spoofing",
+    "malicious attachments",
+    "fraudulent websites",
+    "ddos",
+    "impersonation",
+    "brand abuse",
+    "vulnerabilities",
+    "attack risks",
+    "excessive permissions",
+    "urgent",
+    "guaranteed",
+    "act now",
+  ];
+
+  function updateDeliverabilityHint() {
+    const el = $("deliverabilityCheckHint");
+    if (!el) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = getEditorHtml();
+    const plain = `${$("subjectInput").value} ${tmp.textContent || ""}`.toLowerCase();
+    const hits = SPAM_TRIGGER_TERMS.filter((term) => plain.includes(term));
+    const words = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+    if (hits.length === 0) {
+      el.innerHTML = `<span style="color:#15803d;font-weight:600;">Deliverability Check:</span> Inbox-safe (${words} words, 0 spam-trigger keywords detected).`;
+    } else {
+      el.innerHTML = `<span style="color:#b45309;font-weight:600;">Deliverability Warning:</span> ${words} words · ${hits.length} filter-sensitive term(s) (${escapeHtml(hits.slice(0, 5).join(", "))}${hits.length > 5 ? ", ..." : ""}). Consider sending <strong>Warm-Up (Inbox Safe)</strong> first.`;
+    }
+  }
+
+  function applyTemplatePreset(preset) {
+    $("subjectInput").value = preset.subject;
+    setEditorHtml(preset.html);
+    updateDeliverabilityHint();
+    schedulePreview();
+  }
+
   function getEditorHtml() {
     if (state.htmlMode) {
       return $("htmlSourceEditor").value;
@@ -120,7 +193,7 @@
   }
 
   function effectiveProvider() {
-    return state.providerSettings.provider || (state.serverConfig && state.serverConfig.mail_provider) || "resend";
+    return state.providerSettings.provider || (state.serverConfig && state.serverConfig.mail_provider) || "smtp";
   }
 
   function updateProviderBadge() {
@@ -216,7 +289,7 @@
     $("delaySecondsInput").value = cfg.send_delay_seconds ?? 0.5;
 
     if (!state.providerSettings.provider) {
-      state.providerSettings.provider = cfg.mail_provider || "resend";
+      state.providerSettings.provider = cfg.mail_provider || "smtp";
       state.providerSettings.smtp_host = cfg.smtp_host || "";
       state.providerSettings.smtp_port = cfg.smtp_port || 587;
       state.providerSettings.smtp_username = cfg.smtp_username || "";
@@ -844,8 +917,16 @@
       previewDebounce = setTimeout(refreshPreview, 120);
     };
 
+    if ($("presetWarmupBtn")) {
+      $("presetWarmupBtn").addEventListener("click", () => applyTemplatePreset(WARMUP_TEMPLATE));
+    }
+    if ($("presetFullMspBtn")) {
+      $("presetFullMspBtn").addEventListener("click", () => applyTemplatePreset(FULL_MSP_TEMPLATE));
+    }
+
     ["fromNameInput", "fromEmailInput", "replyToInput", "subjectInput"].forEach((id) => {
       $(id).addEventListener("input", () => {
+        updateDeliverabilityHint();
         schedulePreview();
         if (id === "fromEmailInput" && state.rows.length) {
           const validCount = state.rows.filter((r) => r.valid).length;
@@ -854,8 +935,14 @@
       });
     });
 
-    $("richEditor").addEventListener("input", schedulePreview);
-    $("htmlSourceEditor").addEventListener("input", schedulePreview);
+    $("richEditor").addEventListener("input", () => {
+      updateDeliverabilityHint();
+      schedulePreview();
+    });
+    $("htmlSourceEditor").addEventListener("input", () => {
+      updateDeliverabilityHint();
+      schedulePreview();
+    });
     if ($("varyGreetingCheckbox")) {
       $("varyGreetingCheckbox").addEventListener("change", refreshPreview);
     }
@@ -923,13 +1010,18 @@
       return;
     }
 
+    const batchLimitVal = $("batchLimitSelect") && $("batchLimitSelect").value ? Number($("batchLimitSelect").value) : null;
+    const targetCount = batchLimitVal ? Math.min(batchLimitVal, sendable.length) : sendable.length;
+    const warmupPacing = $("warmupPacingCheckbox") ? $("warmupPacingCheckbox").checked : false;
+
     $("confirmModalBody").textContent =
-      `You are about to send personalized emails to ${sendable.length} recipient${sendable.length === 1 ? "" : "s"}.`;
+      `You are about to send personalized emails to ${targetCount} recipient${targetCount === 1 ? "" : "s"}${batchLimitVal && sendable.length > batchLimitVal ? ` (warm-up batch of ${sendable.length})` : ""}.`;
     $("confirmModalDetails").innerHTML = `
       <div><strong>From:</strong> ${escapeHtml($("fromNameInput").value)} &lt;${escapeHtml(fromEmail)}&gt;</div>
       <div><strong>Subject:</strong> ${escapeHtml(subject)}</div>
       <div><strong>Provider:</strong> ${escapeHtml(effectiveProvider().toUpperCase())}</div>
-      <div><strong>Recipients:</strong> ${sendable.length} valid (${state.rows.length - sendable.length} invalid/duplicate skipped)</div>
+      <div><strong>Recipients:</strong> ${targetCount} to send now${batchLimitVal && sendable.length > batchLimitVal ? ` (${sendable.length - targetCount} deferred for next warm-up batch)` : ""} (${state.rows.length - sendable.length} invalid/duplicate skipped)</div>
+      <div><strong>Warm-Up Pacing:</strong> ${warmupPacing ? "On (5–8s organic spacing + pause every 10)" : `Standard (${Number($("delaySecondsInput").value || 0.5)}s)`}</div>
     `;
     $("confirmModal").classList.remove("hidden");
   }
@@ -937,6 +1029,8 @@
   async function launchCampaign() {
     $("confirmModal").classList.add("hidden");
     const sendable = state.rows.filter((r) => r.valid);
+    const batchLimitVal = $("batchLimitSelect") && $("batchLimitSelect").value ? Number($("batchLimitSelect").value) : null;
+    const warmupPacing = $("warmupPacingCheckbox") ? $("warmupPacingCheckbox").checked : false;
 
     $("sendCampaignBtn").disabled = true;
     $("campaignProgressArea").classList.remove("hidden");
@@ -960,6 +1054,8 @@
           })),
           delay_seconds: Number($("delaySecondsInput").value || 0.5),
           vary_greeting: isVaryGreetingEnabled(),
+          warmup_pacing: warmupPacing,
+          batch_limit: batchLimitVal,
           provider_overrides: getProviderOverridesPayload(),
         }),
       });
@@ -1020,6 +1116,13 @@
     const dlBtn = $("downloadReportBtn");
     dlBtn.classList.toggle("hidden", isActive);
     dlBtn.href = `/api/campaigns/${c.id}/report`;
+
+    const remBtn = $("downloadRemainingBtn");
+    if (remBtn) {
+      const hasRemaining = !isActive && (counts.skipped > 0 || counts.failed > 0);
+      remBtn.classList.toggle("hidden", !hasRemaining);
+      remBtn.href = `/api/campaigns/${c.id}/remaining-csv`;
+    }
 
     $("campaignCountsStrip").innerHTML = `
       <div class="summary-chip status-success">Sent: ${counts.sent}</div>
@@ -1436,5 +1539,6 @@
   setupEditor();
   renderMergeTagChips();
   bindEvents();
+  updateDeliverabilityHint();
   fetchServerConfig();
 })();

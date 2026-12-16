@@ -19,6 +19,18 @@ OPENING_VARIANTS = (
     "We truly enjoyed connecting with you at the",
     "Thank you for taking the time to connect with our team at the",
 )
+STALL_OPENING_VARIANTS = (
+    "Thanks for stopping by the",
+    "Thank you for stopping by the",
+    "Appreciate you stopping by the",
+    "Great having you stop by the",
+)
+CLOSING_VARIANTS = (
+    "Good to have met you,",
+    "Great connecting with you,",
+    "Pleasure meeting you,",
+    "Warm regards,",
+)
 
 
 def _recipient_seed(recipient: dict[str, Any]) -> int:
@@ -48,6 +60,8 @@ def apply_greeting_variation(html_template: str, recipient: dict[str, Any]) -> s
     seed = _recipient_seed(recipient)
     greeting = GREETING_VARIANTS[seed % len(GREETING_VARIANTS)]
     opening = OPENING_VARIANTS[(seed >> 8) % len(OPENING_VARIANTS)]
+    stall_opening = STALL_OPENING_VARIANTS[(seed >> 8) % len(STALL_OPENING_VARIANTS)]
+    closing = CLOSING_VARIANTS[(seed >> 16) % len(CLOSING_VARIANTS)]
 
     updated = re.sub(
         r"\b(?:Dear|Hi|Hello|Good day)\b(?=\s+(?:\{\{\s*(?:firstname|first_name|first name)(?:\|[^{}]*)?\s*\}\}|[A-Z]))",
@@ -56,6 +70,8 @@ def apply_greeting_variation(html_template: str, recipient: dict[str, Any]) -> s
         count=1,
     )
     updated = updated.replace(OPENING_VARIANTS[0], opening, 1)
+    updated = updated.replace(STALL_OPENING_VARIANTS[0], stall_opening, 1)
+    updated = updated.replace(CLOSING_VARIANTS[0], closing, 1)
     return updated
 EMPTY_NOTE_BLOCK_PATTERN = re.compile(
     r"<(p|div)(?:\s[^>]*)?>\s*(?:\{\{\s*(?:note|notes)\s*\}\}|&nbsp;|\s|<br\s*/?>)*\s*</\1>",

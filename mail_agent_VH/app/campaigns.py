@@ -53,6 +53,8 @@ class Campaign:
     provider: str
     delay_seconds: float
     vary_greeting: bool = True
+    warmup_pacing: bool = False
+    batch_limit: int | None = None
     recipients: list[RecipientResult] = field(default_factory=list)
     status: str = "queued"  # queued | sending | completed | completed_with_errors | failed | cancelled
     created_at: str = field(default_factory=_utc_now_iso)
@@ -99,6 +101,21 @@ class Campaign:
             writer.writerow([r.row_index, r.firstname, r.email, r.status, r.sent_at or "", r.error or ""])
         return output.getvalue()
 
+    def to_remaining_csv(self) -> str:
+        remaining = [r for r in self.recipients if r.status in {"pending", "skipped", "failed"}]
+        extra_keys: list[str] = []
+        for r in remaining:
+            for k in r.data.keys():
+                if k.lower() not in {"firstname", "email", "note", "notes"} and k not in extra_keys:
+                    extra_keys.append(k)
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["firstname", "email", "note", *extra_keys])
+        for r in remaining:
+            writer.writerow([r.firstname, r.email, r.note, *[r.data.get(k, "") for k in extra_keys]])
+        return output.getvalue()
+
 
 class CampaignStore:
     def __init__(self, max_history: int = 25) -> None:
@@ -122,6 +139,8 @@ class CampaignStore:
         recipients_payload: list[dict[str, Any]],
         delay_seconds: float | None = None,
         vary_greeting: bool = True,
+        warmup_pacing: bool = False,
+        batch_limit: int | None = None,
         overrides: ProviderOverrides | None = None,
     ) -> Campaign:
         if not recipients_payload:
@@ -130,11 +149,15 @@ class CampaignStore:
             raise ValueError(
                 f"Campaign exceeds maximum allowed recipients ({settings.max_recipients_per_campaign})."
             )
+        if batch_limit is not None and batch_limit < 1:
+            raise ValueError("Warm-up batch limit must be at least 1.")
 
         resolved_cfg = ResolvedMailConfig.resolve(overrides)
         resolved_cfg.validate_for_sending()
 
         effective_delay = settings.send_delay_seconds if delay_seconds is None else max(0.0, delay_seconds)
+        if warmup_pacing:
+            effective_delay = max(effective_delay, 5.0)
 
         recipient_results: list[RecipientResult] = []
         for idx, item in enumerate(recipients_payload, start=1):
@@ -163,6 +186,8 @@ class CampaignStore:
             provider=resolved_cfg.provider,
             delay_seconds=effective_delay,
             vary_greeting=vary_greeting,
+            warmup_pacing=warmup_pacing,
+            batch_limit=batch_limit,
             recipients=recipient_results,
             status="queued",
         )
@@ -178,11 +203,17 @@ class CampaignStore:
 
     async def _run_campaign(self, campaign: Campaign, cfg: ResolvedMailConfig) -> None:
         campaign.status = "sending"
+        sent_in_run = 0
         try:
             async with MailSession(cfg) as session:
                 for idx, recipient in enumerate(campaign.recipients):
                     if campaign.cancel_requested:
                         recipient.status = "skipped"
+                        continue
+
+                    if campaign.batch_limit is not None and sent_in_run >= campaign.batch_limit:
+                        recipient.status = "skipped"
+                        recipient.error = f"Deferred (warm-up batch limit: {campaign.batch_limit})"
                         continue
 
                     if not recipient.email:
@@ -214,17 +245,23 @@ class CampaignStore:
                         )
                         recipient.status = "sent"
                         recipient.sent_at = _utc_now_iso()
+                        sent_in_run += 1
                     except Exception as exc:
                         recipient.status = "failed"
                         recipient.error = str(exc)
 
-                    if (
-                        campaign.delay_seconds > 0
-                        and idx < len(campaign.recipients) - 1
-                        and not campaign.cancel_requested
-                    ):
-                        # Add slight organic jitter (±25%) to avoid robotic fixed-interval bursts
-                        jittered = campaign.delay_seconds * random.uniform(0.75, 1.25)
+                    has_more = idx < len(campaign.recipients) - 1 and (
+                        campaign.batch_limit is None or sent_in_run < campaign.batch_limit
+                    )
+                    if campaign.delay_seconds > 0 and has_more and not campaign.cancel_requested:
+                        if campaign.warmup_pacing:
+                            # Organic human-like warm-up pacing + breathing pause every 10 emails
+                            jittered = campaign.delay_seconds * random.uniform(0.8, 1.45)
+                            if sent_in_run > 0 and sent_in_run % 10 == 0:
+                                jittered += 15.0
+                        else:
+                            # Add slight organic jitter (±25%) to avoid robotic fixed-interval bursts
+                            jittered = campaign.delay_seconds * random.uniform(0.75, 1.25)
                         await asyncio.sleep(jittered)
 
             if campaign.cancel_requested:

@@ -84,6 +84,8 @@ class StartCampaignRequest(BaseModel):
     recipients: list[dict[str, Any]]
     delay_seconds: float | None = None
     vary_greeting: bool = True
+    warmup_pacing: bool = False
+    batch_limit: int | None = None
     provider_overrides: ProviderOverrides | None = None
 
 
@@ -291,6 +293,8 @@ async def create_campaign(payload: StartCampaignRequest) -> dict[str, Any]:
             recipients_payload=payload.recipients,
             delay_seconds=payload.delay_seconds,
             vary_greeting=payload.vary_greeting,
+            warmup_pacing=payload.warmup_pacing,
+            batch_limit=payload.batch_limit,
             overrides=payload.provider_overrides,
         )
         return campaign.to_dict()
@@ -323,4 +327,16 @@ async def download_campaign_report(campaign_id: str) -> PlainTextResponse:
         content=campaign.to_report_csv(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{campaign.id}_report.csv"'},
+    )
+
+
+@app.get("/api/campaigns/{campaign_id}/remaining-csv")
+async def download_remaining_leads_csv(campaign_id: str) -> PlainTextResponse:
+    campaign = campaign_store.get(campaign_id)
+    if campaign is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    return PlainTextResponse(
+        content=campaign.to_remaining_csv(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{campaign.id}_remaining.csv"'},
     )

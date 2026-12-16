@@ -7,7 +7,7 @@ import smtplib
 import ssl
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 from typing import Any
 
 import httpx
@@ -46,7 +46,7 @@ class ResolvedMailConfig:
     def resolve(cls, overrides: ProviderOverrides | None = None) -> "ResolvedMailConfig":
         ov = overrides or ProviderOverrides()
         return cls(
-            provider=(ov.provider or settings.mail_provider or "resend").strip().lower(),
+            provider=(ov.provider or settings.mail_provider or "smtp").strip().lower(),
             smtp_host=(ov.smtp_host or settings.smtp_host or "").strip(),
             smtp_port=ov.smtp_port or settings.smtp_port,
             smtp_username=(ov.smtp_username or settings.smtp_username or "").strip(),
@@ -76,6 +76,20 @@ class ResolvedMailConfig:
             raise ValueError(f"Unsupported mail provider: {self.provider}")
 
 
+def _wrap_html_document(html_body: str) -> str:
+    body = (html_body or "<p></p>").strip()
+    if "<html" in body.lower():
+        return body
+    return (
+        "<!DOCTYPE html>"
+        "<html><head><meta charset=\"utf-8\"></head>"
+        "<body style=\"margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;"
+        "font-size:14px;line-height:1.55;color:#1f2937;\">"
+        f"{body}"
+        "</body></html>"
+    )
+
+
 def _build_mime_message(
     from_name: str,
     from_email: str,
@@ -86,15 +100,17 @@ def _build_mime_message(
     reply_to: str | None = None,
 ) -> EmailMessage:
     msg = EmailMessage()
-    msg["From"] = formataddr((from_name.strip(), from_email.strip())) if from_name.strip() else from_email.strip()
+    clean_from = from_email.strip()
+    msg["From"] = formataddr((from_name.strip(), clean_from)) if from_name.strip() else clean_from
     msg["To"] = to_email.strip()
     msg["Subject"] = subject
-    msg["Message-ID"] = make_msgid(domain=from_email.split("@")[-1] if "@" in from_email else "virtualizinghumans.ai")
-    if reply_to and reply_to.strip():
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=clean_from.split("@")[-1] if "@" in clean_from else "virtualizinghumans.ai")
+    if reply_to and reply_to.strip() and reply_to.strip().lower() != clean_from.lower():
         msg["Reply-To"] = reply_to.strip()
 
     msg.set_content(text_body or " ")
-    msg.add_alternative(html_body or "<p></p>", subtype="html")
+    msg.add_alternative(_wrap_html_document(html_body), subtype="html")
     return msg
 
 
@@ -133,7 +149,7 @@ async def _send_via_resend(
         "from": from_header,
         "to": [to_email.strip()],
         "subject": subject,
-        "html": html_body,
+        "html": _wrap_html_document(html_body),
         "text": text_body,
     }
     if reply_to and reply_to.strip():

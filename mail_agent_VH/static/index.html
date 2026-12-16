@@ -158,7 +158,10 @@
           <div class="label-with-tools">
             <label class="field-label">Email Body</label>
             <div class="merge-tags-bar" id="mergeTagsBar">
-              <span class="muted-sm">Insert tag:</span>
+              <span class="muted-sm">Preset:</span>
+              <button class="chip-btn" type="button" id="presetWarmupBtn" title="Short conversational intro without spam-trigger words">Warm-Up (Inbox Safe)</button>
+              <button class="chip-btn" type="button" id="presetFullMspBtn" title="Complete 10-service CheckRed Security MSP overview">Full 10-Service</button>
+              <span class="muted-sm" style="margin-left:4px;">Tag:</span>
               <button class="chip-btn" type="button" data-tag="firstname">{{firstname}}</button>
               <button class="chip-btn" type="button" data-tag="company">{{company}}</button>
               <button class="chip-btn" type="button" data-tag="note">{{note}}</button>
@@ -189,6 +192,7 @@
             <textarea id="htmlSourceEditor" class="html-source hidden" rows="12" spellcheck="false"></textarea>
           </div>
           <div class="editor-hint">Tip: <code>{{company|your team}}</code> shows the recipient's company (or "your team" if blank), and <code>{{note}}</code> disappears cleanly when blank.</div>
+          <div id="deliverabilityCheckHint" class="editor-hint" style="margin-top: 6px;"></div>
           <label class="ai-addon-toggle" style="margin-top: 10px;">
             <input id="varyGreetingCheckbox" type="checkbox" checked />
             Auto-vary greeting &amp; opening line per recipient (anti-spam)
@@ -271,8 +275,22 @@
         </div>
         <div class="launch-actions">
           <div class="delay-control">
+            <label for="batchLimitSelect">Warm-Up Batch</label>
+            <select id="batchLimitSelect">
+              <option value="">All recipients</option>
+              <option value="10">First 10 (Day 1)</option>
+              <option value="20">First 20 (Day 2)</option>
+              <option value="35">First 35 (Day 3)</option>
+              <option value="50">First 50 (Day 4)</option>
+            </select>
+          </div>
+          <label class="ai-addon-toggle" style="margin:0;">
+            <input id="warmupPacingCheckbox" type="checkbox" checked />
+            Warm-Up Pacing (5–8s + pauses)
+          </label>
+          <div class="delay-control">
             <label for="delaySecondsInput">Delay/email (sec)</label>
-            <input id="delaySecondsInput" type="number" min="0" max="10" step="0.1" value="0.5" />
+            <input id="delaySecondsInput" type="number" min="0" max="30" step="0.5" value="2" />
           </div>
           <button id="previewAllStep3Btn" class="btn btn-secondary btn-lg" type="button" disabled>
             Preview All Emails
@@ -291,6 +309,7 @@
           </div>
           <div class="progress-buttons">
             <button id="cancelCampaignBtn" class="btn btn-danger btn-sm hidden" type="button">Stop Sending</button>
+            <a id="downloadRemainingBtn" class="btn btn-secondary btn-sm hidden" href="#" download>Download Remaining CSV</a>
             <a id="downloadReportBtn" class="btn btn-secondary btn-sm hidden" href="#" download>Download Report (CSV)</a>
           </div>
         </div>

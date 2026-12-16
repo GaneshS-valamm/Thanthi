@@ -79,7 +79,11 @@ def test_mime_message_has_sender_and_multipart() -> None:
     assert "askus@virtualizinghumans.ai" in msg["From"]
     assert msg["To"] == "nandini@example.com"
     assert msg["Reply-To"] == "founders@virtualizinghumans.ai"
+    assert msg["Date"]
     assert msg.is_multipart()
+    html_part = msg.get_body(preferencelist=("html",))
+    assert html_part is not None
+    assert "<!DOCTYPE html>" in html_part.get_content()
 
 
 def test_resend_provider_payload_via_mock(monkeypatch: Any) -> None:
@@ -118,7 +122,7 @@ def test_resend_retries_rate_limit_and_accepts_sending_only_key(monkeypatch: Any
     from app.mailer import test_mail_connection
 
     monkeypatch.delenv("MAIL_PROVIDER", raising=False)
-    assert Settings.from_env().mail_provider == "resend"
+    assert Settings.from_env().mail_provider == "smtp"
 
     attempts = {"count": 0}
 
@@ -599,7 +603,9 @@ def test_default_ui_template_renders_msp_one_pager_with_placeholders() -> None:
     import re
     from pathlib import Path
 
-    index_html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parent.parent
+    index_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
     subj_match = re.search(r'id="subjectInput"[^>]*value="([^"]+)"', index_html)
     body_match = re.search(r'id="richEditor"[^>]*>(.*?)</div>\s*<textarea', index_html, re.S)
     assert subj_match is not None
@@ -632,3 +638,48 @@ def test_default_ui_template_renders_msp_one_pager_with_placeholders() -> None:
     assert fallback_rendered["subject"] == "Great meeting you at GITEX Dubai, there — Virtualizing Humans"
     assert "<p>Hi there,</p>" in fallback_rendered["html"]
     assert "Asked about CNAPP." in fallback_rendered["html"]
+    assert "WARMUP_TEMPLATE" in app_js
+
+
+def test_warmup_batch_limit_and_remaining_csv_export() -> None:
+    recipients = [
+        {"row_index": i, "firstname": f"Lead{i}", "email": f"lead{i}@example.com", "note": "", "data": {"company": f"Co{i}"}}
+        for i in range(1, 5)
+    ]
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/campaigns",
+            json={
+                "from_name": "Virtualizing Humans",
+                "from_email": "askus@virtualizinghumans.ai",
+                "subject_template": "Hi {{firstname}}",
+                "html_template": "<p>Hi {{firstname}},</p>",
+                "recipients": recipients,
+                "delay_seconds": 0,
+                "warmup_pacing": False,
+                "batch_limit": 2,
+                "provider_overrides": {"provider": "dry_run"},
+            },
+        )
+        assert resp.status_code == 200
+        camp_id = resp.json()["id"]
+
+        final_data: dict[str, Any] = {}
+        for _ in range(40):
+            poll = client.get(f"/api/campaigns/{camp_id}")
+            assert poll.status_code == 200
+            final_data = poll.json()
+            if final_data["status"] == "completed":
+                break
+            time.sleep(0.05)
+
+        assert final_data["counts"]["sent"] == 2
+        assert final_data["counts"]["skipped"] == 2
+        assert final_data["counts"]["failed"] == 0
+
+        remaining = client.get(f"/api/campaigns/{camp_id}/remaining-csv")
+        assert remaining.status_code == 200
+        assert "lead1@example.com" not in remaining.text
+        assert "lead2@example.com" not in remaining.text
+        assert "Lead3,lead3@example.com,,Co3" in remaining.text
+        assert "Lead4,lead4@example.com,,Co4" in remaining.text

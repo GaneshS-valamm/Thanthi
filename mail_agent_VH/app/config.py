@@ -95,7 +95,7 @@ class Settings:
             default_from_name=_get_env("DEFAULT_FROM_NAME", default="Virtualizing Humans"),
             default_from_email=_get_env("DEFAULT_FROM_EMAIL", default="askus@virtualizinghumans.ai"),
             default_reply_to=_get_env("DEFAULT_REPLY_TO", default="askus@virtualizinghumans.ai"),
-            mail_provider=_get_env("MAIL_PROVIDER", default="resend").strip().lower() or "resend",
+            mail_provider=_get_env("MAIL_PROVIDER", default="smtp").strip().lower() or "smtp",
             smtp_host=_get_env("SMTP_HOST", default="smtp.hostinger.com").strip(),
             smtp_port=_parse_int(_get_env("SMTP_PORT"), 465),
             smtp_username=_get_env("SMTP_USERNAME", "SMTP_USER", "MAIL_USERNAME", default="askus@virtualizinghumans.ai").strip(),
