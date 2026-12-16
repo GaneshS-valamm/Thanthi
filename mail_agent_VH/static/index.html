@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Virtualizing Humans — Mass Mailer</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">VH</div>
+        <div>
+          <div class="brand-title">Virtualizing Humans Mailer</div>
+          <div class="brand-sub">Personalized outreach from <strong>virtualizinghumans.ai</strong></div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="providerStatusPill" class="status-pill status-neutral">Checking mail config...</span>
+        <a class="btn btn-ghost btn-sm" href="/api/sample-csv" download="sample_recipients.csv">Sample CSV</a>
+        <button id="openSettingsBtn" class="btn btn-secondary btn-sm" type="button">Mail Settings</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Step 1: CSV Upload & Recipient List -->
+    <section class="card" id="recipientsSection">
+      <div class="card-header">
+        <div>
+          <span class="step-badge">Step 1</span>
+          <h2>Upload Recipients (CSV)</h2>
+          <p class="muted">Upload your conference leads CSV with First Name and Email columns. Edit any cell directly if needed.</p>
+        </div>
+        <div class="header-actions">
+          <button id="uploadCsvBtn" class="btn btn-primary btn-sm" type="button">Upload CSV</button>
+          <button id="togglePasteCsvBtn" class="btn btn-secondary btn-sm" type="button">Paste CSV</button>
+          <button id="loadSampleBtn" class="btn btn-ghost btn-sm" type="button">Load Sample (5 leads)</button>
+        </div>
+      </div>
+
+      <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload CSV file">
+        <input id="csvFileInput" type="file" accept=".csv,text/csv" hidden />
+        <div class="drop-zone-icon" aria-hidden="true">📄</div>
+        <div class="drop-zone-title">Drop your CSV file here, or <span class="link-like">browse computer</span></div>
+        <div class="drop-zone-hint">Supports UTF-8 / Excel CSVs (e.g. 95–100 recipients with <code>firstname</code> and <code>email</code> columns)</div>
+      </div>
+
+      <div id="pasteCsvBox" class="paste-box hidden">
+        <label for="pasteCsvTextarea" class="field-label">Paste CSV rows (header row is fixed below)</label>
+        <div class="paste-csv-shell">
+          <div class="paste-header-bar">
+            <code id="pasteFixedHeader">firstname,email,company</code>
+            <span class="paste-header-badge">Fixed header</span>
+          </div>
+          <textarea
+            id="pasteCsvTextarea"
+            class="paste-textarea"
+            rows="5"
+            spellcheck="false"
+            placeholder="Nandini,nandini@example.com,Acme AI&#10;Arjun,arjun@example.com,Nova Labs"
+          ></textarea>
+        </div>
+        <div class="paste-actions">
+          <button id="parsePastedCsvBtn" class="btn btn-primary btn-sm" type="button">Import Pasted CSV</button>
+          <button id="cancelPasteCsvBtn" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <div id="recipientsLoadedArea" class="hidden">
+        <div class="mapping-bar mapping-bar-4">
+          <div class="mapping-group">
+            <label for="firstnameColSelect">First Name column (<code>{{firstname}}</code>)</label>
+            <select id="firstnameColSelect"></select>
+          </div>
+          <div class="mapping-group">
+            <label for="emailColSelect">Email column (<code>To</code>)</label>
+            <select id="emailColSelect"></select>
+          </div>
+          <div class="mapping-group">
+            <label for="noteColSelect">Notes column (optional <code>{{note}}</code>)</label>
+            <select id="noteColSelect"></select>
+          </div>
+          <div class="mapping-group search-group">
+            <label for="recipientSearchInput">Filter recipients</label>
+            <input id="recipientSearchInput" type="search" placeholder="Search name or email..." />
+          </div>
+        </div>
+
+        <div class="summary-strip-row">
+          <div class="summary-strip" id="csvSummaryStrip"></div>
+          <button id="batchCrispNotesBtn" class="btn btn-secondary btn-sm hidden" type="button">✨ AI Crisp All CSV Notes</button>
+        </div>
+        <div id="batchCrispFeedback" class="feedback-line"></div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 52px;">#</th>
+                <th>First Name</th>
+                <th>Email</th>
+                <th>GITEX Note (Optional)</th>
+                <th>Extra Fields</th>
+                <th style="width: 150px;">Status</th>
+                <th style="width: 60px;"></th>
+              </tr>
+            </thead>
+            <tbody id="recipientsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: Compose & Live Preview -->
+    <section class="workspace-grid">
+      <!-- Left: Compose / Edit Email -->
+      <div class="card composer-card">
+        <div class="card-header">
+          <div>
+            <span class="step-badge">Step 2</span>
+            <h2>Compose &amp; Edit Email</h2>
+            <p class="muted">Personalize your message using <code>{{firstname}}</code> or any column from your CSV.</p>
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="field">
+            <label class="field-label" for="fromNameInput">Sender Name</label>
+            <input id="fromNameInput" type="text" value="Virtualizing Humans" placeholder="Virtualizing Humans" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="fromEmailInput">Sender Email</label>
+            <input id="fromEmailInput" type="email" value="askus@virtualizinghumans.ai" placeholder="askus@virtualizinghumans.ai" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="replyToInput">Reply-To</label>
+            <input id="replyToInput" type="email" value="askus@virtualizinghumans.ai" placeholder="askus@virtualizinghumans.ai" />
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="label-with-tools">
+            <label class="field-label" for="subjectInput">Subject Line</label>
+            <button id="insertSubjectVarBtn" class="chip-btn" type="button">+ Insert {{firstname}}</button>
+          </div>
+          <input
+            id="subjectInput"
+            type="text"
+            spellcheck="false"
+            value="Great meeting you at GITEX Dubai, {{firstname}} — Virtualizing Humans"
+            placeholder="Email subject..."
+          />
+        </div>
+
+        <div class="field">
+          <div class="label-with-tools">
+            <label class="field-label">Email Body</label>
+            <div class="merge-tags-bar" id="mergeTagsBar">
+              <span class="muted-sm">Insert tag:</span>
+              <button class="chip-btn" type="button" data-tag="firstname">{{firstname}}</button>
+              <button class="chip-btn" type="button" data-tag="company">{{company}}</button>
+              <button class="chip-btn" type="button" data-tag="note">{{note}}</button>
+            </div>
+          </div>
+
+          <div class="editor-shell">
+            <div class="editor-toolbar" role="toolbar" aria-label="Formatting options">
+              <button type="button" class="tb-btn" data-cmd="bold" title="Bold"><b>B</b></button>
+              <button type="button" class="tb-btn" data-cmd="italic" title="Italic"><i>I</i></button>
+              <button type="button" class="tb-btn" data-cmd="underline" title="Underline"><u>U</u></button>
+              <span class="tb-sep"></span>
+              <button type="button" class="tb-btn" data-cmd="insertUnorderedList" title="Bulleted list">• List</button>
+              <button type="button" class="tb-btn" data-cmd="insertOrderedList" title="Numbered list">1. List</button>
+              <button type="button" class="tb-btn" id="insertLinkBtn" title="Insert link">🔗 Link</button>
+              <button type="button" class="tb-btn" data-cmd="removeFormat" title="Clear formatting">Clear</button>
+              <div class="tb-spacer"></div>
+              <button type="button" class="tb-btn" id="toggleHtmlSourceBtn" title="Toggle HTML source">&lt;/&gt; HTML</button>
+            </div>
+
+            <div
+              id="richEditor"
+              class="rich-editor"
+              contenteditable="true"
+              spellcheck="false"
+            ><p>Dear {{firstname}},</p><p>Thank you so much for stopping by and connecting with us at the <strong>GITEX Summit in Dubai</strong>! We really appreciated your positive feedback and interest in what we are building at <strong>Virtualizing Humans</strong>.</p><p>{{note}}</p><p>We would love to continue the conversation and show you a quick personalized walkthrough of how our platform can help <strong>{{company|your team}}</strong>.</p><p>Would you be open to a brief 15-minute call later this week?</p><p>Warm regards,<br>Team Virtualizing Humans<br><a href="https://virtualizinghumans.ai">virtualizinghumans.ai</a></p></div>
+
+            <textarea id="htmlSourceEditor" class="html-source hidden" rows="12" spellcheck="false"></textarea>
+          </div>
+          <div class="editor-hint">Tip: <code>{{company|your team}}</code> shows the recipient's company (or "your team" if blank), and <code>{{note}}</code> disappears cleanly when blank.</div>
+          <label class="ai-addon-toggle" style="margin-top: 10px;">
+            <input id="varyGreetingCheckbox" type="checkbox" checked />
+            Auto-vary greeting &amp; opening line per recipient (anti-spam)
+          </label>
+        </div>
+      </div>
+
+      <!-- Right: Conference Notes AI Box + Live Preview & Test Send -->
+      <div class="card preview-card">
+        <div class="card-header">
+          <div>
+            <span class="step-badge">Preview &amp; AI Notes</span>
+            <h2>Live Recipient Preview</h2>
+            <p class="muted">Step through recipients, add/crisp optional GITEX Dubai notes with AI, and inspect the final email.</p>
+          </div>
+          <div class="header-actions">
+            <button id="previewAllBtn" class="btn btn-secondary btn-sm" type="button">Preview All Emails</button>
+          </div>
+        </div>
+
+        <div class="preview-nav">
+          <button id="prevRecipientBtn" class="btn btn-secondary btn-sm" type="button">← Prev</button>
+          <select id="previewRecipientSelect" aria-label="Select recipient to preview"></select>
+          <button id="nextRecipientBtn" class="btn btn-secondary btn-sm" type="button">Next →</button>
+        </div>
+
+        <div class="ai-note-box">
+          <div class="label-with-tools">
+            <label class="field-label" for="recipientNoteInput" id="noteBoxLabel">GITEX Dubai Note (Optional)</label>
+            <span id="aiProviderBadge" class="status-pill status-neutral">AI: Auto</span>
+          </div>
+          <textarea
+            id="recipientNoteInput"
+            class="note-textarea-compact"
+            rows="5"
+            spellcheck="false"
+            placeholder="Paste rough conference notes (auto-corrected &amp; formatted to 4–5 lines). Leave blank if none..."
+          ></textarea>
+          <label class="ai-addon-toggle">
+            <input id="includeCompanyAddonCheckbox" type="checkbox" checked />
+            Research company sectors/services add-on
+          </label>
+          <div id="companyResearchInfo" class="company-research-pill hidden"></div>
+          <div class="ai-note-actions">
+            <button id="crispNoteBtn" class="btn btn-primary btn-sm" type="button">✨ Crisp Note with AI</button>
+            <button id="clearNoteBtn" class="btn btn-ghost btn-sm" type="button">Clear Note</button>
+            <span id="crispNoteStatus" class="muted-sm"></span>
+          </div>
+        </div>
+
+        <div id="previewWarningBanner" class="alert alert-warning hidden"></div>
+
+        <div class="email-preview-frame">
+          <div class="email-meta">
+            <div><span class="meta-k">From:</span> <span id="previewFrom"></span></div>
+            <div><span class="meta-k">To:</span> <span id="previewTo"></span></div>
+            <div><span class="meta-k">Subject:</span> <strong id="previewSubject"></strong></div>
+          </div>
+          <div id="previewBody" class="email-preview-body"></div>
+        </div>
+
+        <div class="test-send-box">
+          <div class="field-label">Send 1 Test Email First (recommended)</div>
+          <div class="test-send-row">
+            <input id="testEmailInput" type="email" placeholder="manager@virtualizinghumans.ai" />
+            <button id="sendTestBtn" class="btn btn-secondary" type="button">Send Test</button>
+          </div>
+          <div id="testSendResult" class="feedback-line"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 3: One-Click Send & Live Progress -->
+    <section class="card launch-card">
+      <div class="launch-bar">
+        <div>
+          <span class="step-badge">Step 3</span>
+          <h2>Send Campaign</h2>
+          <p id="launchSummaryText" class="muted">Upload a CSV with recipients above to enable one-click sending.</p>
+        </div>
+        <div class="launch-actions">
+          <div class="delay-control">
+            <label for="delaySecondsInput">Delay/email (sec)</label>
+            <input id="delaySecondsInput" type="number" min="0" max="10" step="0.1" value="0.5" />
+          </div>
+          <button id="previewAllStep3Btn" class="btn btn-secondary btn-lg" type="button" disabled>
+            Preview All Emails
+          </button>
+          <button id="sendCampaignBtn" class="btn btn-primary btn-lg" type="button" disabled>
+            Send Emails Now
+          </button>
+        </div>
+      </div>
+
+      <div id="campaignProgressArea" class="campaign-progress hidden">
+        <div class="progress-header">
+          <div>
+            <strong id="campaignStatusBadge" class="status-pill status-info">Sending...</strong>
+            <span id="campaignMetaText" class="muted-sm"></span>
+          </div>
+          <div class="progress-buttons">
+            <button id="cancelCampaignBtn" class="btn btn-danger btn-sm hidden" type="button">Stop Sending</button>
+            <a id="downloadReportBtn" class="btn btn-secondary btn-sm hidden" href="#" download>Download Report (CSV)</a>
+          </div>
+        </div>
+
+        <div class="progress-track">
+          <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
+        </div>
+
+        <div id="campaignCountsStrip" class="summary-strip"></div>
+
+        <div class="table-wrap table-wrap-sm">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>First Name</th>
+                <th>Email</th>
+                <th>Delivery Status</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody id="campaignResultsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Preview All Emails Modal -->
+  <div id="previewAllModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="previewAllTitle">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="previewAllTitle">Preview All Emails Before Sending</h3>
+          <p id="previewAllSubtitle" class="muted-sm">Review every personalized email (with and without GITEX Dubai notes).</p>
+        </div>
+        <button id="closePreviewAllBtn" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+
+      <div class="preview-all-toolbar">
+        <div class="filter-tabs" role="tablist" aria-label="Filter emails by note status">
+          <button type="button" class="filter-tab active" data-filter="all" id="filterTabAll">All (0)</button>
+          <button type="button" class="filter-tab" data-filter="with_note" id="filterTabWithNote">With GITEX Note (0)</button>
+          <button type="button" class="filter-tab" data-filter="without_note" id="filterTabWithoutNote">Without Note (0)</button>
+        </div>
+        <input id="previewAllSearchInput" type="search" placeholder="Search recipient name, email, note, or content..." />
+      </div>
+
+      <div id="previewAllList" class="preview-all-list"></div>
+
+      <div class="modal-actions">
+        <button id="closePreviewAllFooterBtn" class="btn btn-ghost" type="button">Back to Edit</button>
+        <button id="sendFromPreviewAllBtn" class="btn btn-primary" type="button">Send All Emails</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Send Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal">
+      <h3 id="confirmModalTitle">Confirm Mass Send</h3>
+      <p id="confirmModalBody" class="muted"></p>
+      <div class="modal-summary" id="confirmModalDetails"></div>
+      <div class="modal-actions">
+        <button id="cancelModalBtn" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="confirmSendBtn" class="btn btn-primary" type="button">Yes, Send All Emails</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mail Provider Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="settingsModalTitle">Mail &amp; AI Settings</h3>
+          <p class="muted-sm">Leave credential fields blank to use .env / .secrets / Render variables.</p>
+        </div>
+        <button id="closeSettingsBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close settings">✕ Close</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field">
+          <label class="field-label" for="providerSelect">Delivery Provider</label>
+        <select id="providerSelect">
+          <option value="smtp">SMTP (Hostinger / Google Workspace / Zoho / Custom)</option>
+          <option value="resend">Resend API (resend.com)</option>
+          <option value="sendgrid">SendGrid API (sendgrid.com)</option>
+          <option value="dry_run">Dry Run (Simulate sending without delivering emails)</option>
+        </select>
+      </div>
+
+      <div id="smtpSettingsFields" class="provider-fields">
+        <div class="form-row-2">
+          <div class="field">
+            <label class="field-label" for="smtpHostInput">SMTP Host</label>
+            <input id="smtpHostInput" type="text" placeholder="smtp.hostinger.com" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="smtpPortInput">SMTP Port</label>
+            <input id="smtpPortInput" type="number" placeholder="465" />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label class="field-label" for="smtpUserInput">SMTP Username</label>
+            <input id="smtpUserInput" type="text" placeholder="askus@virtualizinghumans.ai" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="smtpPassInput">SMTP Password / App Password</label>
+            <input id="smtpPassInput" type="password" placeholder="Leave blank to use server env var" />
+          </div>
+        </div>
+        <div class="checkbox-row">
+          <label><input id="smtpTlsCheckbox" type="checkbox" /> Use STARTTLS (Port 587)</label>
+          <label><input id="smtpSslCheckbox" type="checkbox" checked /> Use SSL/TLS (Port 465)</label>
+        </div>
+      </div>
+
+      <div id="resendSettingsFields" class="provider-fields hidden">
+        <div class="field">
+          <label class="field-label" for="resendKeyInput">Resend API Key</label>
+          <input id="resendKeyInput" type="password" placeholder="re_... (or leave blank to use server RESEND_API_KEY)" />
+        </div>
+      </div>
+
+      <div id="sendgridSettingsFields" class="provider-fields hidden">
+        <div class="field">
+          <label class="field-label" for="sendgridKeyInput">SendGrid API Key</label>
+          <input id="sendgridKeyInput" type="password" placeholder="SG.... (or leave blank to use server SENDGRID_API_KEY)" />
+        </div>
+      </div>
+
+      <hr class="modal-divider" />
+
+      <div class="field">
+        <label class="field-label" for="aiProviderSelect">AI Note Crisping Engine (GITEX Dubai Notes)</label>
+        <select id="aiProviderSelect">
+          <option value="auto">Auto (Vertex AI → Gemini API → OpenAI → Local Smart Crisp)</option>
+          <option value="vertex">Google Vertex AI</option>
+          <option value="gemini">Google Gemini API (aistudio.google.com)</option>
+          <option value="openai">OpenAI API</option>
+          <option value="local">Local Smart Crisp (No API key required)</option>
+        </select>
+      </div>
+
+      <div id="geminiAiFields" class="provider-fields hidden">
+        <div class="form-row-2">
+          <div class="field">
+            <label class="field-label" for="geminiKeyInput">Gemini API Key</label>
+            <input id="geminiKeyInput" type="password" placeholder="AIza... (or use server GEMINI_API_KEY)" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="geminiModelInput">Gemini Model</label>
+            <input id="geminiModelInput" type="text" placeholder="gemini-3.5-flash-lite" />
+          </div>
+        </div>
+      </div>
+
+      <div id="vertexAiFields" class="provider-fields hidden">
+        <div class="form-row-2">
+          <div class="field">
+            <label class="field-label" for="vertexProjectInput">Vertex Project ID</label>
+            <input id="vertexProjectInput" type="text" placeholder="my-gcp-project" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="vertexLocationInput">Vertex Location</label>
+            <input id="vertexLocationInput" type="text" placeholder="us-central1" />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label class="field-label" for="vertexApiKeyInput">Vertex API Key (or Access Token)</label>
+            <input id="vertexApiKeyInput" type="password" placeholder="AQ... / AIza... (or use server env)" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="vertexModelInput">Vertex Model</label>
+            <input id="vertexModelInput" type="text" placeholder="gemini-3.5-flash-lite" />
+          </div>
+        </div>
+      </div>
+
+        <div id="openaiAiFields" class="provider-fields hidden">
+          <div class="field">
+            <label class="field-label" for="openaiKeyInput">OpenAI API Key</label>
+            <input id="openaiKeyInput" type="password" placeholder="sk-... (or use server OPENAI_API_KEY)" />
+          </div>
+        </div>
+      </div>
+
+      <div id="settingsTestFeedback" class="feedback-line"></div>
+
+      <div class="modal-actions">
+        <button id="closeSettingsFooterBtn" class="btn btn-ghost" type="button">Close</button>
+        <button id="testConnectionBtn" class="btn btn-secondary" type="button">Test Connection</button>
+        <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

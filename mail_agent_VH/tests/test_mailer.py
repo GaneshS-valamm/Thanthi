@@ -1,0 +1,543 @@
+"""Unit and integration tests for Virtualizing Humans Mass Mailer."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app.csv_parser import decode_csv_bytes, parse_csv_text
+from app.main import app
+from app.mailer import ProviderOverrides, ResolvedMailConfig, _build_mime_message, send_single_email
+from app.templating import render_email
+
+
+def test_parse_csv_with_bom_duplicates_and_invalid() -> None:
+    raw = (
+        "\ufeffFirst Name,Email Address,Company\n"
+        "Nandini,nandini@acme.com,Acme AI\n"
+        "Arjun,ARJUN@acme.com,Nova\n"
+        "Duplicate Arjun,arjun@acme.com,Nova\n"
+        "Bad Row,not-an-email,BadCo\n"
+        ",noname@example.com,NoNameCo\n"
+    ).encode("utf-8")
+
+    text = decode_csv_bytes(raw)
+    parsed = parse_csv_text(text)
+
+    assert parsed["detected_firstname_column"] == "First Name"
+    assert parsed["detected_email_column"] == "Email Address"
+    assert parsed["summary"]["total"] == 5
+    assert parsed["summary"]["valid"] == 3
+    assert parsed["summary"]["duplicates"] == 1
+    assert parsed["summary"]["invalid"] == 1
+    assert parsed["summary"]["missing_firstname"] == 1
+    assert parsed["rows"][0]["firstname"] == "Nandini"
+    assert parsed["rows"][0]["email"] == "nandini@acme.com"
+
+
+def test_render_email_personalization_and_fallback() -> None:
+    recipient = {
+        "email": "nandini@example.com",
+        "firstname": "Nandini",
+        "data": {"First Name": "Nandini", "Company": "Acme <AI>"},
+    }
+    rendered = render_email(
+        "Hello {{Firstname}} from {{company}}",
+        "<p>Dear {{firstname}},</p><p>Great meeting you at {{company}}!</p>",
+        recipient,
+    )
+    assert rendered["subject"] == "Hello Nandini from Acme <AI>"
+    assert "<p>Dear Nandini,</p>" in rendered["html"]
+    assert "Acme &lt;AI&gt;" in rendered["html"]
+    assert "Dear Nandini," in rendered["text"]
+    assert rendered["missing_placeholders"] == []
+
+    missing_recipient = {"email": "anon@example.com", "firstname": "", "data": {}}
+    fallback_rendered = render_email(
+        "Hi {{firstname|there}}",
+        "<p>Dear {{firstname|there}},</p><p>Tag: {{unknown_tag}}</p>",
+        missing_recipient,
+    )
+    assert fallback_rendered["subject"] == "Hi there"
+    assert "<p>Dear there,</p>" in fallback_rendered["html"]
+    assert fallback_rendered["missing_placeholders"] == ["unknown_tag"]
+
+
+def test_mime_message_has_sender_and_multipart() -> None:
+    msg = _build_mime_message(
+        from_name="Virtualizing Humans",
+        from_email="askus@virtualizinghumans.ai",
+        to_email="nandini@example.com",
+        subject="Great meeting you",
+        html_body="<p>Dear Nandini,</p>",
+        text_body="Dear Nandini,",
+        reply_to="founders@virtualizinghumans.ai",
+    )
+    assert "askus@virtualizinghumans.ai" in msg["From"]
+    assert msg["To"] == "nandini@example.com"
+    assert msg["Reply-To"] == "founders@virtualizinghumans.ai"
+    assert msg.is_multipart()
+
+
+def test_resend_provider_payload_via_mock(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        captured["url"] = url
+        captured["headers"] = kwargs.get("headers")
+        captured["json"] = kwargs.get("json")
+        return httpx.Response(200, json={"id": "re_test_123"})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    import asyncio
+
+    result = asyncio.run(
+        send_single_email(
+            from_name="Virtualizing Humans",
+            from_email="askus@virtualizinghumans.ai",
+            to_email="nandini@example.com",
+            subject="Hi Nandini",
+            html_body="<p>Dear Nandini,</p>",
+            text_body="Dear Nandini,",
+            overrides=ProviderOverrides(provider="resend", resend_api_key="re_dummy_key"),
+        )
+    )
+    assert result["id"] == "re_test_123"
+    assert captured["url"] == "https://api.resend.com/emails"
+    assert captured["json"]["to"] == ["nandini@example.com"]
+    assert "askus@virtualizinghumans.ai" in captured["json"]["from"]
+
+
+def test_provider_validation_errors() -> None:
+    cfg = ResolvedMailConfig(
+        provider="smtp",
+        smtp_host="",
+        smtp_port=587,
+        smtp_username="",
+        smtp_password="",
+        smtp_use_tls=True,
+        smtp_use_ssl=False,
+        resend_api_key="",
+        sendgrid_api_key="",
+    )
+    try:
+        cfg.validate_for_sending()
+        raise AssertionError("Expected ValueError for missing SMTP credentials")
+    except ValueError as exc:
+        assert "SMTP credentials" in str(exc)
+
+
+def test_api_end_to_end_dry_run_campaign() -> None:
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "Virtualizing Humans Mailer" in home.text
+
+        sample_csv = client.get("/api/sample-csv")
+        assert sample_csv.status_code == 200
+        assert "Nandini" in sample_csv.text
+
+        # Upload CSV
+        csv_bytes = b"firstname,email\nNandini,nandini@example.com\nArjun,arjun@example.com\n"
+        upload_resp = client.post("/api/parse-csv", files={"file": ("leads.csv", csv_bytes, "text/csv")})
+        assert upload_resp.status_code == 200
+        parsed = upload_resp.json()
+        assert parsed["summary"]["valid"] == 2
+
+        # Preview (with greeting variation active by default)
+        preview_resp = client.post(
+            "/api/preview",
+            json={
+                "subject_template": "Hello {{firstname}}",
+                "html_template": "<p>Dear {{firstname}},</p>",
+                "recipient": parsed["rows"][0],
+            },
+        )
+        assert preview_resp.status_code == 200
+        assert preview_resp.json()["subject"] == "Hello Nandini"
+        assert "Nandini,</p>" in preview_resp.json()["html"]
+
+        # Send test email in dry_run mode
+        test_resp = client.post(
+            "/api/send-test",
+            json={
+                "test_to_email": "manager@virtualizinghumans.ai",
+                "from_name": "Virtualizing Humans",
+                "from_email": "askus@virtualizinghumans.ai",
+                "subject_template": "Hi {{firstname}}",
+                "html_template": "<p>Dear {{firstname}},</p>",
+                "sample_recipient": parsed["rows"][0],
+                "provider_overrides": {"provider": "dry_run"},
+            },
+        )
+        assert test_resp.status_code == 200
+        assert test_resp.json()["ok"] is True
+
+        # Launch campaign in dry_run mode
+        camp_resp = client.post(
+            "/api/campaigns",
+            json={
+                "from_name": "Virtualizing Humans",
+                "from_email": "askus@virtualizinghumans.ai",
+                "subject_template": "Hi {{firstname}}",
+                "html_template": "<p>Dear {{firstname}},</p>",
+                "recipients": parsed["rows"],
+                "delay_seconds": 0,
+                "provider_overrides": {"provider": "dry_run"},
+            },
+        )
+        assert camp_resp.status_code == 200
+        camp_id = camp_resp.json()["id"]
+
+        # Poll until completed
+        final_data: dict[str, Any] = {}
+        for _ in range(40):
+            poll = client.get(f"/api/campaigns/{camp_id}")
+            assert poll.status_code == 200
+            final_data = poll.json()
+            if final_data["status"] == "completed":
+                break
+            time.sleep(0.05)
+
+        assert final_data["status"] == "completed"
+        assert final_data["counts"]["sent"] == 2
+        assert final_data["counts"]["failed"] == 0
+
+        report = client.get(f"/api/campaigns/{camp_id}/report")
+        assert report.status_code == 200
+        assert "Nandini,nandini@example.com,sent" in report.text
+
+
+def test_secrets_file_base64_password_resolution(tmp_path: Any, monkeypatch: Any) -> None:
+    from app.config import Settings
+    from scripts.encode_secret import save_encoded_secret
+
+    secrets_file = tmp_path / ".secrets"
+    save_encoded_secret("SMTP_PASSWORD_B64", "S#cretP@ss!2026", secrets_path=secrets_file)
+
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    monkeypatch.delenv("SMTP_PASSWORD_B64", raising=False)
+    monkeypatch.setenv("SECRETS_FILE", str(secrets_file))
+
+    loaded = Settings.from_env()
+    assert loaded.smtp_password == "S#cretP@ss!2026"
+    assert "S#cretP@ss!2026" not in secrets_file.read_text(encoding="utf-8")
+
+
+def test_optional_conference_note_templating_and_csv_detection() -> None:
+    csv_text = (
+        "firstname,email,company,notes\n"
+        'Nandini,nandini@acme.com,Acme AI,"Met at GITEX Dubai booth, asked about pilot."\n'
+        "Priya,priya@vertex.ai,Vertex AI,\n"
+    )
+    parsed = parse_csv_text(csv_text)
+    assert parsed["detected_note_column"] == "notes"
+    assert parsed["summary"]["with_note"] == 1
+
+    html_tmpl = "<p>Dear {{firstname}},</p><p>{{note}}</p><p>Best regards</p>"
+    with_note = render_email("Hi {{firstname}}", html_tmpl, parsed["rows"][0])
+    assert "Met at GITEX Dubai booth" in with_note["html"]
+
+    without_note = render_email("Hi {{firstname}}", html_tmpl, parsed["rows"][1])
+    assert "<p></p>" not in without_note["html"]
+    assert without_note["missing_placeholders"] == []
+    assert "Dear Priya,\nBest regards" in without_note["text"]
+
+
+def test_ai_crisp_note_endpoints_local_and_mocked_gemini(monkeypatch: Any) -> None:
+    with TestClient(app) as client:
+        # Local fallback mode works without external keys
+        local_resp = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "- met at booth, interested in digital human avatars for onboarding and Arabic support",
+                "firstname": "Nandini",
+                "company": "Acme AI",
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert local_resp.status_code == 200
+        assert local_resp.json()["provider_used"] == "local_fallback"
+        assert "GITEX Summit in Dubai" in local_resp.json()["crisped_note"]
+
+        # Mock Gemini API response
+        async def fake_gemini_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+            assert "generativelanguage.googleapis.com" in url
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": "It was wonderful discussing digital human onboarding for Acme AI at GITEX Dubai."
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", fake_gemini_post)
+        batch_resp = client.post(
+            "/api/ai/crisp-notes-batch",
+            json={
+                "items": [
+                    {"row_index": 1, "firstname": "Nandini", "company": "Acme AI", "note": "rough note"},
+                    {"row_index": 2, "firstname": "Priya", "company": "Vertex AI", "note": ""},
+                ],
+                "ai_overrides": {"ai_provider": "gemini", "gemini_api_key": "fake_key"},
+            },
+        )
+        assert batch_resp.status_code == 200
+        data = batch_resp.json()
+        assert data["provider_used"] == "gemini"
+        assert data["crisped_count"] == 1
+        assert data["results"][1]["skipped"] is True
+
+
+def test_preview_all_100_emails_with_and_without_notes() -> None:
+    recipients = []
+    for i in range(1, 101):
+        recipients.append(
+            {
+                "row_index": i,
+                "firstname": f"Person{i}",
+                "email": f"person{i}@example.com",
+                "note": f"Discussed GITEX demo #{i}." if i % 2 == 1 else "",
+                "data": {},
+            }
+        )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/preview-all",
+            json={
+                "subject_template": "Hi {{firstname}}",
+                "html_template": "<p>Dear {{firstname}},</p><p>{{note}}</p><p>Thanks!</p>",
+                "recipients": recipients,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 100
+        assert body["with_note"] == 50
+        assert body["without_note"] == 50
+        assert body["previews"][0]["has_note"] is True
+        assert "Discussed GITEX demo #1." in body["previews"][0]["html"]
+        assert body["previews"][1]["has_note"] is False
+        assert "<p></p>" not in body["previews"][1]["html"]
+        assert body["previews"][99]["firstname"] == "Person100"
+
+
+def test_headerless_csv_paste_preserves_exact_email() -> None:
+    parsed = parse_csv_text("Nandini,nandini@valamm.ai,Valamm.ai")
+    assert parsed["headers"] == ["firstname", "email", "company"]
+    assert parsed["summary"]["total"] == 1
+    assert parsed["summary"]["valid"] == 1
+    assert parsed["rows"][0]["firstname"] == "Nandini"
+    assert parsed["rows"][0]["email"] == "nandini@valamm.ai"
+    assert parsed["rows"][0]["data"]["company"] == "Valamm.ai"
+
+    reversed_parsed = parse_csv_text("nandini@valamm.ai,Nandini")
+    assert reversed_parsed["rows"][0]["email"] == "nandini@valamm.ai"
+    assert reversed_parsed["rows"][0]["firstname"] == "Nandini"
+
+
+def test_company_placeholder_fallback_and_shorthand_expansion() -> None:
+    org_recipient = {"firstname": "Nandini", "email": "nandini@valamm.ai", "data": {"Organization": "Valamm.ai"}}
+    with_co = render_email("Hi", "<p>Help {{company|your team}}</p>", org_recipient)
+    assert "Help Valamm.ai" in with_co["html"]
+
+    blank_co = render_email("Hi", "<p>Help {{company|your team}}</p>", {"firstname": "Priya", "email": "p@x.com", "data": {}})
+    assert "Help your team" in blank_co["html"]
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "met @ gitex dubai booth, asked abt arabic + eng support & 15m call",
+                "firstname": "Nandini",
+                "company": "Valamm.ai",
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["needs_ai_key"] is True
+        assert "about Arabic and English" in body["crisped_note"]
+        assert "15-minute" in body["crisped_note"]
+
+        # Verify 3rd-person manager notes convert cleanly to 2nd-person diplomatic phrasing
+        third_person_res = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": (
+                    "he is from odoo, he wants us to do CRM integreation with his partners on AI , "
+                    "their in house AI is not as mature , need Virtualizing Humans.AI SABER platform "
+                    "to enable their sales cycles while hosted on ODOO and that we can solve for it"
+                ),
+                "firstname": "Nandini",
+                "company": "Valamm.ai",
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert third_person_res.status_code == 200
+        crisped = third_person_res.json()["crisped_note"]
+        assert "he is" not in crisped.lower()
+        assert "not as mature" not in crisped.lower()
+        assert "integreation" not in crisped.lower()
+        assert "your partners" in crisped.lower()
+        assert "enhancing your current AI capabilities" in crisped
+        assert "Odoo" in crisped
+
+
+def test_spellcheck_disabled_in_ui_and_company_research_addon(monkeypatch: Any) -> None:
+    async def fake_get(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        if "valamm.ai" in url:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text='<html><head><meta name="description" content="Enterprise AI automation and conversational intelligence platform."></head></html>',
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    with TestClient(app) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert 'spellcheck="true"' not in page.text
+        assert 'spellcheck="false"' in page.text
+
+        res = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "intrested in custmer onboarding platfrom for their buisness at gitex dubai conferance",
+                "firstname": "Nandini",
+                "company": "Valamm.ai",
+                "email": "nandini@valamm.ai",
+                "include_company_addon": True,
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["company_research"]["summary"] == "Enterprise AI automation and conversational intelligence platform."
+        assert "interest" in data["crisped_note"].lower()
+        assert "customer" in data["crisped_note"]
+        assert "platform" in data["crisped_note"]
+        assert "business" in data["crisped_note"]
+        assert "Valamm.ai" in data["crisped_note"]
+        assert "Valamm.AI" not in data["crisped_note"]
+        assert len(data["crisped_note"].split()) <= 60
+        assert len(data["crisped_note"]) <= 520
+
+
+def test_greeting_variation_and_spintax_across_recipients() -> None:
+    recipients = [
+        {"row_index": i, "firstname": f"Lead{i}", "email": f"lead{i}@company{i}.com", "note": "", "data": {}}
+        for i in range(1, 21)
+    ]
+    tmpl = (
+        "<p>Dear {{firstname}},</p>"
+        "<p>Thank you so much for stopping by and connecting with us at the GITEX Summit in Dubai!</p>"
+    )
+
+    with TestClient(app) as client:
+        all_resp = client.post(
+            "/api/preview-all",
+            json={
+                "subject_template": "{Great|Wonderful} meeting you, {{firstname}}",
+                "html_template": tmpl,
+                "recipients": recipients,
+                "vary_greeting": True,
+            },
+        )
+        assert all_resp.status_code == 200
+        previews = all_resp.json()["previews"]
+        greetings = {p["text"].splitlines()[0].split(" ")[0] for p in previews}
+        # Expect multiple distinct greeting starters across 20 recipients
+        assert len(greetings) >= 3
+
+        subjects = {p["subject"].split(" ")[0] for p in previews}
+        assert subjects == {"Great", "Wonderful"}
+
+        # Single preview matches preview-all deterministically
+        single_resp = client.post(
+            "/api/preview",
+            json={
+                "subject_template": "{Great|Wonderful} meeting you, {{firstname}}",
+                "html_template": tmpl,
+                "recipient": recipients[0],
+                "vary_greeting": True,
+            },
+        )
+        assert single_resp.status_code == 200
+        assert single_resp.json()["html"] == previews[0]["html"]
+        assert single_resp.json()["subject"] == previews[0]["subject"]
+
+        # Disabling vary_greeting keeps literal "Dear"
+        fixed_resp = client.post(
+            "/api/preview",
+            json={
+                "subject_template": "Hi {{firstname}}",
+                "html_template": tmpl,
+                "recipient": recipients[0],
+                "vary_greeting": False,
+            },
+        )
+        assert fixed_resp.status_code == 200
+        assert fixed_resp.json()["text"].startswith("Dear Lead1,")
+
+
+def test_50_row_crm_csv_extracts_firstname_company_and_extra_tags() -> None:
+    from pathlib import Path
+
+    csv_path = Path(__file__).resolve().parent.parent / "sample_50_crm_leads.csv"
+    raw_bytes = csv_path.read_bytes()
+
+    with TestClient(app) as client:
+        upload = client.post("/api/parse-csv", files={"file": ("sample_50_crm_leads.csv", raw_bytes, "text/csv")})
+        assert upload.status_code == 200
+        parsed = upload.json()
+
+        assert parsed["summary"]["total"] == 50
+        assert parsed["summary"]["valid"] == 50
+        assert parsed["detected_firstname_column"] == "full_name"
+        assert parsed["detected_email_column"] == "email"
+        assert parsed["detected_company_column"] == "company_account"
+        assert parsed["rows"][0]["firstname"] == "Nandini"
+        assert parsed["rows"][0]["data"]["full_name"] == "Nandini Sharma"
+        assert parsed["rows"][1]["firstname"] == "Arjun"
+        assert parsed["rows"][49]["firstname"] == "Deepak"
+
+        preview_all = client.post(
+            "/api/preview-all",
+            json={
+                "subject_template": "{{firstname}} — {{designation}} at {{company}}",
+                "html_template": (
+                    "<p>Dear {{firstname}},</p>"
+                    "<p>Glad to connect with {{full_name}} ({{designation}}, {{department}}) from {{company|your team}}.</p>"
+                ),
+                "recipients": parsed["rows"],
+                "vary_greeting": False,
+            },
+        )
+        assert preview_all.status_code == 200
+        previews = preview_all.json()["previews"]
+        assert len(previews) == 50
+        assert previews[0]["subject"] == "Nandini — Head of AI Partnerships at Valamm.ai"
+        assert "Dear Nandini," in previews[0]["html"]
+        assert "Nandini Sharma (Head of AI Partnerships, Partnerships) from Valamm.ai." in previews[0]["html"]
+        assert previews[49]["subject"] == "Deepak — Managing Director at Summit Enterprise AI"

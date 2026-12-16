@@ -1,0 +1,327 @@
+"""Multi-provider mail delivery engine supporting SMTP, Resend, SendGrid, and Dry-Run."""
+
+from __future__ import annotations
+
+import asyncio
+import smtplib
+import ssl
+from dataclasses import dataclass
+from email.message import EmailMessage
+from email.utils import formataddr, make_msgid
+from typing import Any
+
+import httpx
+from pydantic import BaseModel
+
+from app.config import settings
+
+
+class ProviderOverrides(BaseModel):
+    """Optional runtime overrides from the UI settings panel (falls back to env vars)."""
+
+    provider: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int | None = None
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_use_tls: bool | None = None
+    smtp_use_ssl: bool | None = None
+    resend_api_key: str | None = None
+    sendgrid_api_key: str | None = None
+
+
+@dataclass
+class ResolvedMailConfig:
+    provider: str
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    smtp_use_tls: bool
+    smtp_use_ssl: bool
+    resend_api_key: str
+    sendgrid_api_key: str
+
+    @classmethod
+    def resolve(cls, overrides: ProviderOverrides | None = None) -> "ResolvedMailConfig":
+        ov = overrides or ProviderOverrides()
+        return cls(
+            provider=(ov.provider or settings.mail_provider or "smtp").strip().lower(),
+            smtp_host=(ov.smtp_host or settings.smtp_host or "").strip(),
+            smtp_port=ov.smtp_port or settings.smtp_port,
+            smtp_username=(ov.smtp_username or settings.smtp_username or "").strip(),
+            smtp_password=ov.smtp_password if (ov.smtp_password is not None and ov.smtp_password != "") else settings.smtp_password,
+            smtp_use_tls=settings.smtp_use_tls if ov.smtp_use_tls is None else ov.smtp_use_tls,
+            smtp_use_ssl=settings.smtp_use_ssl if ov.smtp_use_ssl is None else ov.smtp_use_ssl,
+            resend_api_key=(ov.resend_api_key or settings.resend_api_key or "").strip(),
+            sendgrid_api_key=(ov.sendgrid_api_key or settings.sendgrid_api_key or "").strip(),
+        )
+
+    def validate_for_sending(self) -> None:
+        if self.provider == "smtp":
+            if not self.smtp_host or not self.smtp_username or not self.smtp_password:
+                raise ValueError(
+                    "SMTP credentials are incomplete. Set SMTP_HOST, SMTP_USERNAME, and SMTP_PASSWORD "
+                    "(or enter them in Mail Settings)."
+                )
+        elif self.provider == "resend":
+            if not self.resend_api_key:
+                raise ValueError("Resend API key is missing. Set RESEND_API_KEY or enter it in Mail Settings.")
+        elif self.provider == "sendgrid":
+            if not self.sendgrid_api_key:
+                raise ValueError("SendGrid API key is missing. Set SENDGRID_API_KEY or enter it in Mail Settings.")
+        elif self.provider == "dry_run":
+            return
+        else:
+            raise ValueError(f"Unsupported mail provider: {self.provider}")
+
+
+def _build_mime_message(
+    from_name: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    reply_to: str | None = None,
+) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = formataddr((from_name.strip(), from_email.strip())) if from_name.strip() else from_email.strip()
+    msg["To"] = to_email.strip()
+    msg["Subject"] = subject
+    msg["Message-ID"] = make_msgid(domain=from_email.split("@")[-1] if "@" in from_email else "virtualizinghumans.ai")
+    if reply_to and reply_to.strip():
+        msg["Reply-To"] = reply_to.strip()
+
+    msg.set_content(text_body or " ")
+    msg.add_alternative(html_body or "<p></p>", subtype="html")
+    return msg
+
+
+def _open_smtp_connection(cfg: ResolvedMailConfig) -> smtplib.SMTP:
+    context = ssl.create_default_context()
+    if cfg.smtp_use_ssl or cfg.smtp_port == 465:
+        server: smtplib.SMTP = smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port, timeout=25, context=context)
+    else:
+        server = smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=25)
+        server.ehlo()
+        if cfg.smtp_use_tls:
+            server.starttls(context=context)
+            server.ehlo()
+    server.login(cfg.smtp_username, cfg.smtp_password)
+    return server
+
+
+def _send_via_smtp_sync(cfg: ResolvedMailConfig, msg: EmailMessage) -> None:
+    with _open_smtp_connection(cfg) as server:
+        server.send_message(msg)
+
+
+async def _send_via_resend(
+    cfg: ResolvedMailConfig,
+    http_client: httpx.AsyncClient,
+    from_name: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    reply_to: str | None = None,
+) -> dict[str, Any]:
+    from_header = f"{from_name.strip()} <{from_email.strip()}>" if from_name.strip() else from_email.strip()
+    payload: dict[str, Any] = {
+        "from": from_header,
+        "to": [to_email.strip()],
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+    if reply_to and reply_to.strip():
+        payload["reply_to"] = reply_to.strip()
+
+    resp = await http_client.post(
+        "https://api.resend.com/emails",
+        headers={"Authorization": f"Bearer {cfg.resend_api_key}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=25.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Resend API error ({resp.status_code}): {resp.text}")
+    return resp.json()
+
+
+async def _send_via_sendgrid(
+    cfg: ResolvedMailConfig,
+    http_client: httpx.AsyncClient,
+    from_name: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    reply_to: str | None = None,
+) -> dict[str, Any]:
+    from_obj: dict[str, str] = {"email": from_email.strip()}
+    if from_name.strip():
+        from_obj["name"] = from_name.strip()
+
+    payload: dict[str, Any] = {
+        "personalizations": [{"to": [{"email": to_email.strip()}]}],
+        "from": from_obj,
+        "subject": subject,
+        "content": [
+            {"type": "text/plain", "value": text_body or " "},
+            {"type": "text/html", "value": html_body or "<p></p>"},
+        ],
+    }
+    if reply_to and reply_to.strip():
+        payload["reply_to"] = {"email": reply_to.strip()}
+
+    resp = await http_client.post(
+        "https://api.sendgrid.com/v3/mail/send",
+        headers={"Authorization": f"Bearer {cfg.sendgrid_api_key}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=25.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"SendGrid API error ({resp.status_code}): {resp.text}")
+    return {"status_code": resp.status_code, "message_id": resp.headers.get("X-Message-Id")}
+
+
+class MailSession:
+    """Reusable session for sending one or many emails efficiently."""
+
+    def __init__(self, cfg: ResolvedMailConfig) -> None:
+        self.cfg = cfg
+        self._http: httpx.AsyncClient | None = None
+        self._smtp: smtplib.SMTP | None = None
+
+    async def __aenter__(self) -> "MailSession":
+        self.cfg.validate_for_sending()
+        if self.cfg.provider in {"resend", "sendgrid"}:
+            self._http = httpx.AsyncClient()
+        elif self.cfg.provider == "smtp":
+            self._smtp = await asyncio.to_thread(_open_smtp_connection, self.cfg)
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+        if self._smtp is not None:
+            try:
+                await asyncio.to_thread(self._smtp.quit)
+            except Exception:
+                pass
+            self._smtp = None
+
+    async def send(
+        self,
+        *,
+        from_name: str,
+        from_email: str,
+        to_email: str,
+        subject: str,
+        html_body: str,
+        text_body: str,
+        reply_to: str | None = None,
+    ) -> dict[str, Any]:
+        if self.cfg.provider == "dry_run":
+            await asyncio.sleep(0.03)
+            return {"mode": "dry_run", "to": to_email}
+
+        if self.cfg.provider == "smtp":
+            msg = _build_mime_message(from_name, from_email, to_email, subject, html_body, text_body, reply_to)
+            try:
+                if self._smtp is None:
+                    self._smtp = await asyncio.to_thread(_open_smtp_connection, self.cfg)
+                await asyncio.to_thread(self._smtp.send_message, msg)
+            except smtplib.SMTPServerDisconnected:
+                # Reconnect once if the server closed the idle socket
+                self._smtp = await asyncio.to_thread(_open_smtp_connection, self.cfg)
+                await asyncio.to_thread(self._smtp.send_message, msg)
+            return {"mode": "smtp", "to": to_email}
+
+        if self._http is None:
+            self._http = httpx.AsyncClient()
+
+        if self.cfg.provider == "resend":
+            return await _send_via_resend(
+                self.cfg, self._http, from_name, from_email, to_email, subject, html_body, text_body, reply_to
+            )
+
+        if self.cfg.provider == "sendgrid":
+            return await _send_via_sendgrid(
+                self.cfg, self._http, from_name, from_email, to_email, subject, html_body, text_body, reply_to
+            )
+
+        raise ValueError(f"Unsupported provider: {self.cfg.provider}")
+
+
+async def test_mail_connection(overrides: ProviderOverrides | None = None) -> dict[str, Any]:
+    """Validate provider configuration and test connection where supported."""
+    cfg = ResolvedMailConfig.resolve(overrides)
+    cfg.validate_for_sending()
+
+    if cfg.provider == "dry_run":
+        return {"ok": True, "provider": "dry_run", "message": "Dry-run mode is active (no real emails sent)."}
+
+    if cfg.provider == "smtp":
+        def _check() -> None:
+            with _open_smtp_connection(cfg) as server:
+                server.noop()
+
+        await asyncio.to_thread(_check)
+        return {
+            "ok": True,
+            "provider": "smtp",
+            "message": f"Connected & authenticated to {cfg.smtp_host}:{cfg.smtp_port} as {cfg.smtp_username}.",
+        }
+
+    if cfg.provider == "resend":
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                "https://api.resend.com/domains",
+                headers={"Authorization": f"Bearer {cfg.resend_api_key}"},
+                timeout=15.0,
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Resend auth failed ({resp.status_code}): {resp.text}")
+        return {"ok": True, "provider": "resend", "message": "Resend API key verified."}
+
+    if cfg.provider == "sendgrid":
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                "https://api.sendgrid.com/v3/user/profile",
+                headers={"Authorization": f"Bearer {cfg.sendgrid_api_key}"},
+                timeout=15.0,
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(f"SendGrid auth failed ({resp.status_code}): {resp.text}")
+        return {"ok": True, "provider": "sendgrid", "message": "SendGrid API key verified."}
+
+    raise ValueError(f"Unsupported provider: {cfg.provider}")
+
+
+async def send_single_email(
+    *,
+    from_name: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    reply_to: str | None = None,
+    overrides: ProviderOverrides | None = None,
+) -> dict[str, Any]:
+    cfg = ResolvedMailConfig.resolve(overrides)
+    async with MailSession(cfg) as session:
+        return await session.send(
+            from_name=from_name,
+            from_email=from_email,
+            to_email=to_email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            reply_to=reply_to,
+        )
