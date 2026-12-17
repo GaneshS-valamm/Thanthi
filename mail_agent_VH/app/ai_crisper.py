@@ -319,10 +319,40 @@ def resolve_ai_provider(overrides: AIOverrides | None = None) -> tuple[str, dict
 
 
 DEFAULT_VH_SERVICES_CONTEXT = (
-    "VirtualizingHumans.ai builds and secures role-based AI agents (through our SABER platform, "
-    "agent red teaming, runtime security, AI observability, and Non-Human Identity security) "
-    "as well as fully managed cybersecurity services."
+    "Managed Cloud (CSPM), SaaS (SSPM), and DNS (DNSPM) Posture Management and Continuous Automated IT Compliance "
+    "across 20+ frameworks powered by CheckRed Security."
 )
+
+VH_KNOWLEDGE_BASE = (
+    "Attached Posture Management & Compliance Reference Knowledge (strictly from the 4 CheckRed Security Datasheets):\n"
+    "1. Continuous Automated IT Compliance Platform (Discover -> Validate -> Prioritize -> Remediate -> Prove):\n"
+    "   - Unified posture & compliance across Cloud, SaaS, DNS, DDoS, Identity & Certificates.\n"
+    "   - Control-level mapping, drift detection, guided remediation & automated evidence collection across 20+ compliance frameworks "
+    "(SOC 2, ISO 27001, HIPAA, PCI DSS, NIST, GDPR, CIS, DORA, FedRAMP).\n"
+    "2. Cloud Security Posture Management (CSPM):\n"
+    "   - Agentless, real-time monitoring across AWS, Azure, Google Cloud, Linode, and hybrid environments with 900+ automated security controls; "
+    "detects IAM, data-exposure, shadow IT & third-party integration misconfigurations with step-by-step guided remediation.\n"
+    "3. SaaS Security Posture Management (SSPM):\n"
+    "   - Agentless real-time visibility across Microsoft 365, Salesforce, and enterprise SaaS apps with 1,200+ automated policy controls, "
+    "SaaS drift monitoring, shadow IT & device discovery, and audit-ready compliance reporting.\n"
+    "4. DNS Posture Management (DNSPM):\n"
+    "   - Single-pane-of-glass visibility across all DNS providers (Cloudflare, Route 53, GoDaddy, Infoblox, NS1, Akamai, Azure DNS, Google Cloud DNS); "
+    "real-time DNS drift & misconfiguration detection, proactive typo-squatting/fake-domain monitoring, digital certificate monitoring, and Post-Quantum Cryptography (PQC) readiness."
+)
+
+GENERIC_NOTE_PATTERN = re.compile(
+    r"^(?:general\s+enquir(?:y|ies)|general\s+inquir(?:y|ies)|research|company\s+research|"
+    r"auto|auto[\s\-]?generate|general|enquir(?:y|ies)|inquir(?:y|ies)|follow[\s\-]?up|"
+    r"intro|overview|anything|n/?a|none|tbd|blank|\.+|-+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_or_blank_note(raw_note: str) -> bool:
+    cleaned = re.sub(r"[\s,;:.!?]+", " ", (raw_note or "").strip())
+    if not cleaned:
+        return True
+    return bool(GENERIC_NOTE_PATTERN.match(cleaned))
 
 
 def _build_prompt(
@@ -352,33 +382,82 @@ def _build_prompt(
         f"- Following paragraph / VirtualizingHumans.ai services: {next_text}\n"
     )
 
+    is_generic = _is_generic_or_blank_note(raw_note)
+    task_instruction = (
+        "The manager marked this as a general/research inquiry (or left the note non-specific). "
+        "Write a crisp, strictly factual paragraph (no fluff, no hallucinated claims): "
+        "(1) a grounded 1-line story about what the company does based ONLY on Verified company sector/services info (or their general digital operations if unknown), and "
+        "(2) a logical observation that whether they manage their own cloud infrastructure or operate across SaaS/DNS/partner stacks, "
+        "keeping configurations, permissions, and compliance aligned gets complex—so our Posture Management keeps things simple and audit-ready."
+        if is_generic
+        else "Rewrite the manager's rough internal meeting notes below into a crisp, factual paragraph that includes a brief 1-line story on their company "
+        "and a logical connection to how Posture Management simplifies managing their cloud/SaaS/DNS/compliance estate."
+    )
+
     addon_rule = (
-        "- Connect the recipient's company and its services/focus (from verified company info, high-certainty knowledge, "
-        "or the rough notes) directly with VirtualizingHumans.ai by adding a crisp sentence explaining that we provide "
-        "services aligned with their company and how VirtualizingHumans.ai helps them. Do NOT invent unsupported facts.\n"
+        "- Do NOT invent facts or guess products the company does not have. If Verified company sector/services info is present, summarize it in 1 short clause; otherwise speak honestly about managing their cloud, SaaS, and DNS footprint.\n"
+        "- Emphasize Posture Management (CSPM, SSPM, DNSPM, Continuous Automated IT Compliance) as the practical way to simplify managing their environment—whether on their own cloud or external platforms.\n"
+        "- Avoid repeating 'VirtualizingHumans.ai' or 'VH' since the surrounding email already introduces us; speak naturally as 'we/our'.\n"
         if include_company_addon
         else ""
     )
 
     return (
-        "You are assisting VirtualizingHumans.ai (virtualizinghumans.ai) with personalized follow-up emails "
-        f"after meeting prospects at the {event_name}.\n"
-        "Rewrite the manager's rough internal meeting notes below into a crisp, warm paragraph that flows seamlessly "
-        "after the previous paragraph and bridges smoothly into the following paragraph.\n"
+        "You are writing the middle {{note}} paragraph for a personalized follow-up email.\n"
+        f"{task_instruction}\n"
         "Rules:\n"
-        "- Understand the previous paragraph context so you continue naturally without repeating its greeting or opening.\n"
+        "- CRITICAL: The previous paragraph ALREADY says we met/connected at GITEX Dubai. Therefore, NEVER mention 'GITEX', 'GITEX Dubai', 'connecting at', 'meeting you', 'visiting our stall', or 'stopping by' anywhere in your output. Start directly with the company context or topic.\n"
         "- Auto-correct ALL spelling mistakes, typos, and shorthand cleanly.\n"
         "- Convert ALL third-person phrasing ('he is from...', 'she wants...', 'their team...', 'his partners...') into direct second-person ('you', 'your', 'your team', 'your partners').\n"
         "- Diplomatically reframe any blunt internal critiques (for example, turn 'their in-house AI is not mature' into 'enhancing your current AI capabilities' — never include negative remarks about the recipient's company).\n"
         f"{addon_rule}"
-        "- Do NOT invent facts, numbers, or commitments that are not in the rough notes or verified company info.\n"
+        "- ONLY state facts present in the rough notes, Verified company sector/services info, or the 4 CheckRed datasheets below.\n"
         "- Do NOT include greetings like 'Dear ...' or sign-offs like 'Best regards'.\n"
-        "- Keep the final output strictly within 50 to 60 words (about 3 sentences / 4 to 5 lines). Even if the rough note is only 1 short line, expand thoughtfully around the discussion and VirtualizingHumans.ai alignment to reach ~50–60 words without inventing unsupported claims.\n"
+        "- Do NOT end with boilerplate lines like 'You can review the services listed below...' or 'see the attached datasheets for more details'. End naturally on how Posture Management helps their company.\n"
+        "- Keep the final output strictly within 45 to 60 words (2 to 3 crisp sentences).\n"
         "- Output ONLY the final rewritten text, with no quotes or markdown.\n\n"
+        f"{VH_KNOWLEDGE_BASE}\n\n"
         f"{surrounding_context}\n"
         f"{context_line}\n"
-        f"Rough conference notes:\n{raw_note.strip()}"
+        f"Rough conference notes:\n{raw_note.strip() or '(General / Company Research Inquiry)'}"
     )
+
+
+def _generate_contextual_research_note(
+    *,
+    company: str = "",
+    company_summary: str = "",
+    following_context: str = "",
+    preceding_context: str = "",
+    event_name: str = "GITEX Summit in Dubai",
+) -> str:
+    """Draft a grounded 1-line company story + logical posture management note."""
+    comp_label = company.strip() or "your organization"
+    summary_clean = re.sub(r"\s+", " ", (company_summary or "").strip()).rstrip(".")
+    if len(summary_clean) > 85:
+        summary_clean = summary_clean[:82].rsplit(" ", 1)[0].rstrip(",;:")
+
+    hay = f"{summary_clean} {following_context}".lower()
+
+    if any(k in hay for k in ("dns", "domain", "certificate", "ssl", "tls", "cdn", "network")):
+        posture_focus = "DNS, certificate, and PQC Posture Management"
+    elif any(k in hay for k in ("saas", "salesforce", "microsoft 365", "workspace", "crm", "collaboration")):
+        posture_focus = "SaaS (SSPM) and Cloud Posture Management"
+    elif any(k in hay for k in ("compliance", "audit", "healthcare", "hipaa", "fintech", "bank", "pci", "iso", "soc")):
+        posture_focus = "Posture Management and automated compliance across 20+ frameworks"
+    else:
+        posture_focus = "Cloud (CSPM), SaaS (SSPM), and DNS Posture Management"
+
+    if summary_clean:
+        story = f"With {comp_label} focused on {summary_clean},"
+    else:
+        story = f"As {comp_label} runs its digital operations,"
+
+    note = (
+        f"{story} keeping configurations and compliance aligned—whether on your own cloud or across SaaS and DNS tools—"
+        f"gets complex fast. Our {posture_focus} simplifies this and keeps your estate audit-ready."
+    )
+    return _enforce_line_limit(note, max_words=60, max_chars=520, max_lines=6)
 
 
 def _local_fallback_crisp(
@@ -388,8 +467,18 @@ def _local_fallback_crisp(
     company_summary: str = "",
     include_company_addon: bool = True,
     preceding_context: str = "",
+    following_context: str = "",
 ) -> str:
     """Clean, spell-corrected 2nd-person diplomatic condenser when no external LLM API key is configured."""
+    if _is_generic_or_blank_note(raw_note):
+        return _generate_contextual_research_note(
+            company=company,
+            company_summary=company_summary,
+            following_context=following_context,
+            preceding_context=preceding_context,
+            event_name=event_name,
+        )
+
     text = re.sub(r"[\r\n]+", " ", raw_note.strip())
     text = re.sub(r"^[\-\*\•\d\.\)\s]+", "", text)
     text = re.sub(
@@ -501,24 +590,21 @@ def _local_fallback_crisp(
         addon = ""
         if company_summary.strip():
             snippet = company_summary.strip().rstrip(".")
-            if len(snippet) > 95:
-                snippet = snippet[:92].rsplit(" ", 1)[0].rstrip(",;:")
+            if len(snippet) > 90:
+                snippet = snippet[:87].rsplit(" ", 1)[0].rstrip(",;:")
             addon = (
-                f" With {comp_label}'s focus on {snippet}, VirtualizingHumans.ai can provide aligned services "
-                "to support and scale your workflows."
+                f" With {comp_label} focused on {snippet}, our Posture Management keeps your cloud, SaaS, and DNS estate "
+                "simple and audit-ready."
             )
         elif company.strip():
-            addon = (
-                f" VirtualizingHumans.ai provides tailored services aligned with {comp_label}'s goals "
-                "to help your team."
-            )
+            addon = f" Our Posture Management keeps {comp_label}'s cloud, SaaS, and DNS estate simple and audit-ready."
 
         if addon:
             addon_words = len(addon.split())
             if len((text + addon).split()) <= 60:
                 text = text + addon
             elif company_summary.strip() or prev_has_gitex:
-                # Preserve the VirtualizingHumans.ai alignment sentence within the 60-word cap
+                # Preserve the company-contextual posture management sentence within the 60-word cap
                 budget = max(12, 60 - addon_words)
                 trimmed = " ".join(text.split()[:budget]).rstrip(",;:-.") + "."
                 text = trimmed + addon
@@ -637,6 +723,32 @@ async def _call_openai(prompt: str, cfg: dict[str, str]) -> str:
     return text.strip('"\' ')
 
 
+def _clean_llm_note_output(text: str, preceding_context: str = "") -> str:
+    """Strip redundant GITEX-connecting openers and boilerplate 'services listed below' endings."""
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if s.strip()]
+    if not sentences:
+        return ""
+
+    prev_has_gitex = bool(re.search(r"gitex|stall|booth|visiting|stopping by|meeting you", preceding_context or "", re.IGNORECASE))
+    if prev_has_gitex and len(sentences) > 1:
+        first_lower = sentences[0].lower()
+        if any(
+            phrase in first_lower
+            for phrase in ("gitex", "great connecting", "pleasure meeting", "wonderful meeting", "stopping by", "visiting our")
+        ):
+            sentences = sentences[1:]
+
+    if len(sentences) > 1:
+        last_lower = sentences[-1].lower()
+        if any(
+            phrase in last_lower
+            for phrase in ("listed below", "services below", "attached datasheet", "attached doc", "ten specific services")
+        ):
+            sentences = sentences[:-1]
+
+    return _enforce_line_limit(" ".join(sentences))
+
+
 async def crisp_conference_note(
     *,
     raw_note: str,
@@ -647,10 +759,11 @@ async def crisp_conference_note(
     include_company_addon: bool = True,
     preceding_context: str = "",
     following_context: str = "",
+    allow_blank_research: bool = False,
     overrides: AIOverrides | None = None,
 ) -> dict[str, Any]:
     """Rewrite a rough conference note into 4-5 crisp lines with optional company sector research."""
-    if not raw_note or not raw_note.strip():
+    if (not raw_note or not raw_note.strip()) and not allow_blank_research:
         return {"crisped_note": "", "provider_used": "none", "company_research": None, "needs_ai_key": False}
 
     company_research = (
@@ -673,7 +786,7 @@ async def crisp_conference_note(
     )
 
     if provider == "vertex":
-        result = _enforce_line_limit(await _call_vertex(prompt, cfg))
+        result = _clean_llm_note_output(await _call_vertex(prompt, cfg), preceding_context)
         return {
             "crisped_note": result,
             "provider_used": "vertex",
@@ -681,7 +794,7 @@ async def crisp_conference_note(
             "company_research": company_research,
         }
     if provider == "gemini":
-        result = _enforce_line_limit(await _call_gemini(prompt, cfg))
+        result = _clean_llm_note_output(await _call_gemini(prompt, cfg), preceding_context)
         return {
             "crisped_note": result,
             "provider_used": "gemini",
@@ -689,7 +802,7 @@ async def crisp_conference_note(
             "company_research": company_research,
         }
     if provider == "openai":
-        result = _enforce_line_limit(await _call_openai(prompt, cfg))
+        result = _clean_llm_note_output(await _call_openai(prompt, cfg), preceding_context)
         return {
             "crisped_note": result,
             "provider_used": "openai",
@@ -704,6 +817,7 @@ async def crisp_conference_note(
             company_summary=company_summary,
             include_company_addon=include_company_addon,
             preceding_context=preceding_context,
+            following_context=following_context,
         )
         return {
             "crisped_note": result,

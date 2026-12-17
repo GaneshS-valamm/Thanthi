@@ -833,9 +833,9 @@ def test_ai_crisp_note_uses_surrounding_context_and_vh_alignment(monkeypatch: An
         assert gem_resp.status_code == 200
         assert prev_para in captured_prompt["text"]
         assert next_para in captured_prompt["text"]
-        assert "VirtualizingHumans.ai" in captured_prompt["text"]
+        assert "Posture Management" in captured_prompt["text"]
 
-        # 2. Verify local fallback avoids repeating GITEX opening when prev_para has it and adds VH alignment line
+        # 2. Verify local fallback avoids repeating GITEX opening when prev_para has it and adds posture management alignment
         loc_resp = client.post(
             "/api/ai/crisp-note",
             json={
@@ -851,7 +851,8 @@ def test_ai_crisp_note_uses_surrounding_context_and_vh_alignment(monkeypatch: An
         assert loc_resp.status_code == 200
         note = loc_resp.json()["crisped_note"]
         assert note.startswith("Following up on our conversation regarding")
-        assert "VirtualizingHumans.ai" in note
+        assert "Posture Management" in note
+        assert "attached docs" not in note
         assert "Acme AI" in note
         assert len(note.split()) <= 60
 
@@ -877,3 +878,114 @@ def test_ui_exposes_csv_append_manual_row_and_note_persistence_controls() -> Non
     assert "NOTES_STORAGE_KEY" in app_js
     assert "RECIPIENTS_STORAGE_KEY" in app_js
     assert "loadStoredRecipientsState" in app_js
+
+
+def test_ai_generates_contextual_note_for_blank_research_or_general_enquiry(monkeypatch: Any) -> None:
+    captured_prompts: list[str] = []
+
+    async def fake_gemini_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        captured_prompts.append(kwargs["json"]["contents"][0]["parts"][0]["text"])
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        "It was great connecting at GITEX Dubai to discuss your digital operations. "
+                                        "With CloudBank focused on cloud banking infrastructure, keeping configurations and "
+                                        "compliance aligned gets complex. Our Posture Management keeps your estate audit-ready. "
+                                        "You can review the ten specific services listed below along with the attached datasheets for more details."
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async def fake_get(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+        if "cloudbank.com" in url:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text='<html><head><meta name="description" content="Cloud banking infrastructure, SOC 2 compliance, and SaaS workflows."></head></html>',
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_gemini_post)
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    with TestClient(app) as client:
+        # 1. Local fallback auto-drafts from CheckRed CSPM/Compliance docs when raw_note is "general enquiry"
+        msp_resp = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "general enquiry",
+                "firstname": "Nandini",
+                "company": "CloudBank",
+                "email": "nandini@cloudbank.com",
+                "preceding_context": "Thank you for visiting our stall at GITEX Dubai.",
+                "following_context": "At Virtualizing Humans, powered by CheckRed Security, we deliver SSPM, DNSPM, CNAPP, and Compliance Management.",
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert msp_resp.status_code == 200
+        msp_note = msp_resp.json()["crisped_note"]
+        assert "CloudBank" in msp_note
+        assert "Posture Management" in msp_note or "IT Compliance" in msp_note
+        assert "audit-ready" in msp_note
+        assert "attached" not in msp_note.lower()
+        assert len(msp_note.split()) <= 60
+
+        # 2. Local fallback emphasizes company contextual research + posture management even on Draft 2 when raw_note is blank
+        agent_resp = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "",
+                "firstname": "Nandini",
+                "company": "CloudBank",
+                "email": "nandini@cloudbank.com",
+                "preceding_context": "Thank you for taking the time to visit our stall at GITEX Dubai.",
+                "following_context": "At VirtualizingHumans.ai, we build and secure role-based AI agents on our SABER platform.",
+                "allow_blank_research": True,
+                "ai_overrides": {"ai_provider": "local"},
+            },
+        )
+        assert agent_resp.status_code == 200
+        agent_note = agent_resp.json()["crisped_note"]
+        assert "CloudBank" in agent_note
+        assert "Posture Management" in agent_note or "Compliance" in agent_note
+        assert "audit-ready" in agent_note
+        assert "attached" not in agent_note.lower()
+        assert "VirtualizingHumans.ai" not in agent_note
+        assert len(agent_note.split()) <= 60
+
+        # 3. Gemini prompt includes strictly the 4 CheckRed datasheets and output strips redundant GITEX/boilerplate lines
+        gem_resp = client.post(
+            "/api/ai/crisp-note",
+            json={
+                "raw_note": "research",
+                "firstname": "Nandini",
+                "company": "CloudBank",
+                "email": "nandini@cloudbank.com",
+                "preceding_context": "Thanks for stopping by the Virtualizing Humans stall at GITEX Dubai, it was a pleasure meeting you.",
+                "ai_overrides": {"ai_provider": "gemini", "gemini_api_key": "fake_key"},
+            },
+        )
+        assert gem_resp.status_code == 200
+        gem_note = gem_resp.json()["crisped_note"]
+        assert "GITEX" not in gem_note
+        assert "listed below" not in gem_note
+        assert "attached datasheets" not in gem_note
+        assert "Posture Management" in gem_note
+        assert captured_prompts
+        prompt_sent = captured_prompts[0]
+        assert "900+ automated security controls" in prompt_sent
+        assert "1,200+ automated policy controls" in prompt_sent
+        assert "20+ compliance frameworks" in prompt_sent
+        assert "Post-Quantum Cryptography (PQC)" in prompt_sent
+        assert "ANVIL AI red teaming" not in prompt_sent

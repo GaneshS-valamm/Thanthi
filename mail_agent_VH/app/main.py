@@ -33,7 +33,7 @@ class ParseCsvTextRequest(BaseModel):
 
 
 class CrispNoteRequest(BaseModel):
-    raw_note: str
+    raw_note: str = ""
     firstname: str = ""
     company: str = ""
     email: str = ""
@@ -41,6 +41,7 @@ class CrispNoteRequest(BaseModel):
     include_company_addon: bool = True
     preceding_context: str = ""
     following_context: str = ""
+    allow_blank_research: bool = True
     ai_overrides: AIOverrides | None = None
 
 
@@ -170,6 +171,7 @@ async def api_crisp_note(payload: CrispNoteRequest) -> dict[str, Any]:
             include_company_addon=payload.include_company_addon,
             preceding_context=payload.preceding_context,
             following_context=payload.following_context,
+            allow_blank_research=payload.allow_blank_research,
             overrides=payload.ai_overrides,
         )
     except Exception as exc:

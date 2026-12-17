@@ -928,17 +928,17 @@
     const rawNote = $("recipientNoteInput").value.trim();
     const statusEl = $("crispNoteStatus");
     const infoEl = $("companyResearchInfo");
-    if (!rawNote) {
-      statusEl.textContent = "Enter a rough note first (or leave blank if none).";
-      return;
-    }
 
     const rec = getActivePreviewRecipient();
     const company = getRecipientCompany(rec);
     const includeAddon = $("includeCompanyAddonCheckbox") ? $("includeCompanyAddonCheckbox").checked : true;
     const { preceding_context, following_context } = getNoteSurroundingContext();
     $("crispNoteBtn").disabled = true;
-    statusEl.textContent = includeAddon ? "Researching company & crisping note..." : "Crisping with AI...";
+    statusEl.textContent = !rawNote
+      ? "Researching company & drafting contextual note..."
+      : includeAddon
+      ? "Researching company & crisping note..."
+      : "Crisping with AI...";
 
     try {
       const resp = await fetch("/api/ai/crisp-note", {
@@ -953,6 +953,7 @@
           include_company_addon: includeAddon,
           preceding_context,
           following_context,
+          allow_blank_research: true,
           ai_overrides: getAiOverridesPayload(),
         }),
       });
