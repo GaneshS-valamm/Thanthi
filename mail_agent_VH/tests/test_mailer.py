@@ -989,3 +989,117 @@ def test_ai_generates_contextual_note_for_blank_research_or_general_enquiry(monk
         assert "20+ compliance frameworks" in prompt_sent
         assert "Post-Quantum Cryptography (PQC)" in prompt_sent
         assert "ANVIL AI red teaming" not in prompt_sent
+
+
+def test_imap_sent_sync_and_graceful_fallback(monkeypatch: Any) -> None:
+    import asyncio
+    import imaplib
+    from app import mailer as mailer_mod
+
+    assert mailer_mod._derive_imap_host("smtp.hostinger.com") == "imap.hostinger.com"
+    assert mailer_mod._derive_imap_host("smtp.hostinger.com", "mail.custom.com") == "mail.custom.com"
+    assert mailer_mod._derive_imap_host("custom-relay.local") == ""
+
+    sent_actions: list[dict[str, Any]] = []
+
+    class FakeSMTP:
+        def send_message(self, msg: Any) -> None:
+            sent_actions.append({"smtp_to": msg["To"], "subject": msg["Subject"]})
+
+        def quit(self) -> None:
+            pass
+
+    class FakeIMAP:
+        def __init__(self, host: str, port: int, timeout: int = 20, ssl_context: Any = None) -> None:
+            sent_actions.append({"imap_host": host, "imap_port": port})
+
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            return ("OK", [b"Logged in"])
+
+        def list(self) -> tuple[str, list[bytes]]:
+            return ("OK", [b'(\\HasNoChildren) "." "INBOX"', b'(\\HasNoChildren \\Sent) "." "INBOX.Sent"'])
+
+        def append(self, mailbox: str, flags: str, date_time: Any, message: bytes) -> tuple[str, list[bytes]]:
+            sent_actions.append({"imap_mailbox": mailbox, "flags": flags, "size": len(message)})
+            return ("OK", [b"APPEND completed"])
+
+        def logout(self) -> tuple[str, list[bytes]]:
+            return ("BYE", [b"Logging out"])
+
+    monkeypatch.setattr(mailer_mod, "_open_smtp_connection", lambda cfg: FakeSMTP())
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeIMAP)
+
+    cfg = ResolvedMailConfig(
+        provider="smtp",
+        smtp_host="smtp.hostinger.com",
+        smtp_port=465,
+        smtp_username="askus@virtualizinghumans.ai",
+        smtp_password="secret",
+        smtp_use_tls=False,
+        smtp_use_ssl=True,
+        resend_api_key="",
+        sendgrid_api_key="",
+        imap_save_sent=True,
+        imap_host="imap.hostinger.com",
+        imap_port=993,
+    )
+
+    async def _run() -> dict[str, Any]:
+        async with mailer_mod.MailSession(cfg) as session:
+            return await session.send(
+                from_name="Virtualizing Humans",
+                from_email="askus@virtualizinghumans.ai",
+                to_email="tafar@odoo.com",
+                subject="Great meeting you",
+                html_body="<p>Hi Tafar</p>",
+                text_body="Hi Tafar",
+            )
+
+    res = asyncio.run(_run())
+    assert res["mode"] == "smtp"
+    assert res["saved_to_sent"] is True
+    assert any(a.get("imap_mailbox") == '"INBOX.Sent"' for a in sent_actions)
+
+    # If IMAP fails, SMTP sending must still succeed cleanly
+    class FailingIMAP(FakeIMAP):
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            raise imaplib.IMAP4.error("IMAP temporarily disabled")
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FailingIMAP)
+    res_fallback = asyncio.run(_run())
+    assert res_fallback["mode"] == "smtp"
+    assert res_fallback["saved_to_sent"] is False
+
+
+def test_campaign_persists_local_report_csv(tmp_path: Any) -> None:
+    import asyncio
+    from app.campaigns import CampaignStore
+
+    store = CampaignStore(reports_dir=tmp_path)
+
+    async def _run() -> Any:
+        camp = await store.start_campaign(
+            from_name="Virtualizing Humans",
+            from_email="askus@virtualizinghumans.ai",
+            reply_to="askus@virtualizinghumans.ai",
+            subject_template="Hi {{firstname}}",
+            html_template="<p>Hello {{firstname}}</p>",
+            recipients_payload=[
+                {"row_index": 1, "firstname": "Tafar", "email": "tafar@odoo.com", "note": "", "data": {}},
+            ],
+            delay_seconds=0,
+            overrides=ProviderOverrides(provider="dry_run"),
+        )
+        for _ in range(40):
+            if camp.status not in {"queued", "sending"}:
+                break
+            await asyncio.sleep(0.05)
+        return camp
+
+    camp = asyncio.run(_run())
+    assert camp.status == "completed"
+    assert camp.report_file is not None
+    saved_files = list(tmp_path.glob("*_report.csv"))
+    assert len(saved_files) == 1
+    csv_text = saved_files[0].read_text(encoding="utf-8")
+    assert "Tafar,tafar@odoo.com,sent" in csv_text

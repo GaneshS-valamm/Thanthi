@@ -74,6 +74,10 @@ class Settings:
     smtp_password: str
     smtp_use_tls: bool
     smtp_use_ssl: bool
+    imap_save_sent: bool
+    imap_host: str
+    imap_port: int
+    imap_sent_folder: str
     resend_api_key: str
     sendgrid_api_key: str
     send_delay_seconds: float
@@ -102,6 +106,10 @@ class Settings:
             smtp_password=_get_env("SMTP_PASSWORD", "SMTP_PASS", "MAIL_PASSWORD", "EMAIL_PASSWORD"),
             smtp_use_tls=_parse_bool(_get_env("SMTP_USE_TLS") or None, False),
             smtp_use_ssl=_parse_bool(_get_env("SMTP_USE_SSL") or None, True),
+            imap_save_sent=_parse_bool(_get_env("IMAP_SAVE_SENT") or None, True),
+            imap_host=_get_env("IMAP_HOST").strip(),
+            imap_port=_parse_int(_get_env("IMAP_PORT"), 993),
+            imap_sent_folder=_get_env("IMAP_SENT_FOLDER").strip(),
             resend_api_key=_get_env("RESEND_API_KEY", "RESEND_KEY").strip(),
             sendgrid_api_key=_get_env("SENDGRID_API_KEY").strip(),
             send_delay_seconds=max(0.0, _parse_float(_get_env("SEND_DELAY_SECONDS"), 0.5)),
@@ -130,6 +138,9 @@ class Settings:
             "smtp_username": self.smtp_username,
             "smtp_use_tls": self.smtp_use_tls,
             "smtp_use_ssl": self.smtp_use_ssl,
+            "imap_save_sent": self.imap_save_sent,
+            "imap_host": self.imap_host,
+            "imap_port": self.imap_port,
             "smtp_password_configured": bool(self.smtp_password),
             "resend_configured": bool(self.resend_api_key),
             "sendgrid_configured": bool(self.sendgrid_api_key),

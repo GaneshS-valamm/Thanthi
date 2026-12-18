@@ -1321,7 +1321,12 @@
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || "Failed to send test email");
 
-      const modeNote = effectiveProvider() === "dry_run" ? " (Dry Run simulated)" : "";
+      const modeNote =
+        effectiveProvider() === "dry_run"
+          ? " (Dry Run simulated)"
+          : data.result && data.result.saved_to_sent
+          ? " (Saved to Sent folder)"
+          : "";
       feedback.textContent = `Test email sent to ${testEmail}${modeNote}!`;
       feedback.className = "feedback-line feedback-ok";
     } catch (err) {
@@ -1485,7 +1490,13 @@
           : r.status === "skipped"
           ? "status-warning"
           : "status-neutral";
-      const details = r.error ? escapeHtml(r.error) : r.sent_at ? "Delivered" : "Waiting";
+      const details = r.error
+        ? escapeHtml(r.error)
+        : r.sent_at
+        ? r.sent_folder_saved
+          ? "Delivered (Saved to Sent)"
+          : "Delivered"
+        : "Waiting";
       tr.innerHTML = `
         <td>${r.row_index}</td>
         <td>${escapeHtml(r.firstname || "—")}</td>

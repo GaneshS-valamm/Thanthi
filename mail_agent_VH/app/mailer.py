@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import imaplib
+import logging
+import re
 import smtplib
 import ssl
+import time
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -17,6 +21,8 @@ import httpx
 from pydantic import BaseModel
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB per file
@@ -74,6 +80,10 @@ class ProviderOverrides(BaseModel):
     smtp_password: str | None = None
     smtp_use_tls: bool | None = None
     smtp_use_ssl: bool | None = None
+    imap_save_sent: bool | None = None
+    imap_host: str | None = None
+    imap_port: int | None = None
+    imap_sent_folder: str | None = None
     resend_api_key: str | None = None
     sendgrid_api_key: str | None = None
 
@@ -89,13 +99,19 @@ class ResolvedMailConfig:
     smtp_use_ssl: bool
     resend_api_key: str
     sendgrid_api_key: str
+    imap_save_sent: bool = True
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_sent_folder: str = ""
 
     @classmethod
     def resolve(cls, overrides: ProviderOverrides | None = None) -> "ResolvedMailConfig":
         ov = overrides or ProviderOverrides()
+        smtp_host = (ov.smtp_host or settings.smtp_host or "").strip()
+        raw_imap_host = (ov.imap_host if ov.imap_host is not None else settings.imap_host or "").strip()
         return cls(
             provider=(ov.provider or settings.mail_provider or "smtp").strip().lower(),
-            smtp_host=(ov.smtp_host or settings.smtp_host or "").strip(),
+            smtp_host=smtp_host,
             smtp_port=ov.smtp_port or settings.smtp_port,
             smtp_username=(ov.smtp_username or settings.smtp_username or "").strip(),
             smtp_password=ov.smtp_password if (ov.smtp_password is not None and ov.smtp_password != "") else settings.smtp_password,
@@ -103,6 +119,10 @@ class ResolvedMailConfig:
             smtp_use_ssl=settings.smtp_use_ssl if ov.smtp_use_ssl is None else ov.smtp_use_ssl,
             resend_api_key=(ov.resend_api_key or settings.resend_api_key or "").strip(),
             sendgrid_api_key=(ov.sendgrid_api_key or settings.sendgrid_api_key or "").strip(),
+            imap_save_sent=settings.imap_save_sent if ov.imap_save_sent is None else ov.imap_save_sent,
+            imap_host=_derive_imap_host(smtp_host, raw_imap_host),
+            imap_port=ov.imap_port or settings.imap_port,
+            imap_sent_folder=(ov.imap_sent_folder if ov.imap_sent_folder is not None else settings.imap_sent_folder or "").strip(),
         )
 
     def validate_for_sending(self) -> None:
@@ -172,6 +192,108 @@ def _build_mime_message(
         )
 
     return msg
+
+
+def _derive_imap_host(smtp_host: str, explicit_imap_host: str = "") -> str:
+    explicit = explicit_imap_host.strip()
+    if explicit:
+        return explicit
+    clean_smtp = smtp_host.strip()
+    if clean_smtp.lower().startswith("smtp."):
+        return "imap." + clean_smtp[5:]
+    return ""
+
+
+def _parse_imap_mailbox_line(line: bytes | str) -> tuple[str, str] | None:
+    raw = line.decode("utf-8", errors="replace") if isinstance(line, (bytes, bytearray)) else str(line)
+    match = re.match(r'^\(([^)]*)\)\s+(?:"[^"]*"|NIL)\s+(.+)$', raw.strip())
+    if not match:
+        return None
+    flags = match.group(1).lower()
+    folder = match.group(2).strip()
+    if folder.startswith('"') and folder.endswith('"') and len(folder) >= 2:
+        folder = folder[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return flags, folder
+
+
+def _quote_imap_mailbox(folder: str) -> str:
+    clean = folder.strip()
+    if clean.startswith('"') and clean.endswith('"'):
+        return clean
+    escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _detect_sent_folder(imap_conn: imaplib.IMAP4_SSL, preferred: str = "") -> str:
+    if preferred.strip():
+        return preferred.strip()
+    try:
+        status, mailboxes = imap_conn.list()
+    except Exception:
+        return "Sent"
+    if status != "OK" or not mailboxes:
+        return "Sent"
+
+    candidates: list[str] = []
+    for item in mailboxes:
+        if not item:
+            continue
+        parsed = _parse_imap_mailbox_line(item)
+        if not parsed:
+            continue
+        flags, folder = parsed
+        if re.search(r"\\sent\b", flags):
+            return folder
+        candidates.append(folder)
+
+    priority = ["sent", "inbox.sent", "sent items", "sent messages", "[gmail]/sent mail"]
+    lowered = {name.lower(): name for name in candidates}
+    for key in priority:
+        if key in lowered:
+            return lowered[key]
+    return "Sent"
+
+
+class _ImapSentSync:
+    """Maintains an IMAP_SSL connection to append copies of SMTP-sent messages to Sent."""
+
+    def __init__(self, cfg: ResolvedMailConfig) -> None:
+        self.cfg = cfg
+        self._conn: imaplib.IMAP4_SSL | None = None
+        self.sent_folder: str = cfg.imap_sent_folder or "Sent"
+
+    def connect(self) -> None:
+        context = ssl.create_default_context()
+        conn = imaplib.IMAP4_SSL(self.cfg.imap_host, self.cfg.imap_port, timeout=20, ssl_context=context)
+        conn.login(self.cfg.smtp_username, self.cfg.smtp_password)
+        self._conn = conn
+        self.sent_folder = _detect_sent_folder(conn, self.cfg.imap_sent_folder)
+
+    def append_sent(self, raw_message: bytes) -> bool:
+        if self._conn is None:
+            self.connect()
+        assert self._conn is not None
+        mailbox = _quote_imap_mailbox(self.sent_folder)
+        flags = r"(\Seen)"
+        date_time = imaplib.Time2Internaldate(time.time())
+        try:
+            status, _ = self._conn.append(mailbox, flags, date_time, raw_message)
+            return status == "OK"
+        except (imaplib.IMAP4.abort, OSError):
+            self.close()
+            self.connect()
+            assert self._conn is not None
+            mailbox = _quote_imap_mailbox(self.sent_folder)
+            status, _ = self._conn.append(mailbox, flags, date_time, raw_message)
+            return status == "OK"
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.logout()
+            except Exception:
+                pass
+            self._conn = None
 
 
 def _open_smtp_connection(cfg: ResolvedMailConfig) -> smtplib.SMTP:
@@ -305,6 +427,33 @@ class MailSession:
         self.cfg = cfg
         self._http: httpx.AsyncClient | None = None
         self._smtp: smtplib.SMTP | None = None
+        self._imap_sync: _ImapSentSync | None = None
+        self._imap_disabled: bool = False
+
+    def _init_imap_sync(self) -> None:
+        if not (self.cfg.imap_save_sent and self.cfg.imap_host) or self._imap_disabled:
+            return
+        sync = _ImapSentSync(self.cfg)
+        try:
+            sync.connect()
+            self._imap_sync = sync
+        except Exception as exc:
+            logger.warning("Could not connect to IMAP Sent folder (%s:%s): %s", self.cfg.imap_host, self.cfg.imap_port, exc)
+            self._imap_disabled = True
+            sync.close()
+
+    def _save_to_sent_sync(self, raw_message: bytes) -> bool:
+        if not (self.cfg.imap_save_sent and self.cfg.imap_host) or self._imap_disabled:
+            return False
+        try:
+            if self._imap_sync is None:
+                self._init_imap_sync()
+            if self._imap_sync is None:
+                return False
+            return self._imap_sync.append_sent(raw_message)
+        except Exception as exc:
+            logger.warning("Could not append sent email to IMAP Sent folder: %s", exc)
+            return False
 
     async def __aenter__(self) -> "MailSession":
         self.cfg.validate_for_sending()
@@ -312,6 +461,8 @@ class MailSession:
             self._http = httpx.AsyncClient()
         elif self.cfg.provider == "smtp":
             self._smtp = await asyncio.to_thread(_open_smtp_connection, self.cfg)
+            if self.cfg.imap_save_sent and self.cfg.imap_host:
+                await asyncio.to_thread(self._init_imap_sync)
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -324,6 +475,9 @@ class MailSession:
             except Exception:
                 pass
             self._smtp = None
+        if self._imap_sync is not None:
+            await asyncio.to_thread(self._imap_sync.close)
+            self._imap_sync = None
 
     async def send(
         self,
@@ -360,7 +514,8 @@ class MailSession:
                 # Reconnect once if the server closed the idle socket
                 self._smtp = await asyncio.to_thread(_open_smtp_connection, self.cfg)
                 await asyncio.to_thread(self._smtp.send_message, msg)
-            return {"mode": "smtp", "to": to_email}
+            saved_to_sent = await asyncio.to_thread(self._save_to_sent_sync, msg.as_bytes())
+            return {"mode": "smtp", "to": to_email, "saved_to_sent": saved_to_sent}
 
         if self._http is None:
             self._http = httpx.AsyncClient()

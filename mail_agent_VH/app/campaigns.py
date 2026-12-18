@@ -5,15 +5,19 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import logging
 import random
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from app.config import settings
+from app.config import BASE_DIR, settings
 from app.mailer import EmailAttachment, MailSession, ProviderOverrides, ResolvedMailConfig, validate_attachments
 from app.templating import render_email
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now_iso() -> str:
@@ -30,6 +34,7 @@ class RecipientResult:
     status: str = "pending"  # pending | sent | failed | skipped
     error: str | None = None
     sent_at: str | None = None
+    sent_folder_saved: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -39,6 +44,7 @@ class RecipientResult:
             "status": self.status,
             "error": self.error,
             "sent_at": self.sent_at,
+            "sent_folder_saved": self.sent_folder_saved,
         }
 
 
@@ -61,6 +67,7 @@ class Campaign:
     created_at: str = field(default_factory=_utc_now_iso)
     completed_at: str | None = None
     fatal_error: str | None = None
+    report_file: str | None = None
     cancel_requested: bool = False
     _task: asyncio.Task[None] | None = field(default=None, repr=False)
 
@@ -90,6 +97,7 @@ class Campaign:
             "created_at": self.created_at,
             "completed_at": self.completed_at,
             "fatal_error": self.fatal_error,
+            "report_file": self.report_file,
             "attachments": [{"filename": a.clean_filename(), "content_type": a.content_type} for a in self.attachments],
             "counts": self.counts(),
             "recipients": [r.to_dict() for r in self.recipients],
@@ -120,9 +128,20 @@ class Campaign:
 
 
 class CampaignStore:
-    def __init__(self, max_history: int = 25) -> None:
+    def __init__(self, max_history: int = 25, reports_dir: Path | None = None) -> None:
         self._campaigns: dict[str, Campaign] = {}
         self._max_history = max_history
+        self.reports_dir = reports_dir or (BASE_DIR / "reports")
+
+    def _persist_report(self, campaign: Campaign) -> None:
+        try:
+            self.reports_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            report_path = self.reports_dir / f"{stamp}_{campaign.id}_report.csv"
+            report_path.write_text(campaign.to_report_csv(), encoding="utf-8")
+            campaign.report_file = str(report_path)
+        except Exception as exc:
+            logger.warning("Failed to persist local CSV report for %s: %s", campaign.id, exc)
 
     def get(self, campaign_id: str) -> Campaign | None:
         return self._campaigns.get(campaign_id)
@@ -239,7 +258,7 @@ class CampaignStore:
                         vary_greeting=campaign.vary_greeting,
                     )
                     try:
-                        await session.send(
+                        send_res = await session.send(
                             from_name=campaign.from_name,
                             from_email=campaign.from_email,
                             to_email=recipient.email,
@@ -251,6 +270,8 @@ class CampaignStore:
                         )
                         recipient.status = "sent"
                         recipient.sent_at = _utc_now_iso()
+                        if isinstance(send_res, dict) and "saved_to_sent" in send_res:
+                            recipient.sent_folder_saved = bool(send_res["saved_to_sent"])
                         sent_in_run += 1
                     except Exception as exc:
                         recipient.status = "failed"
@@ -287,6 +308,7 @@ class CampaignStore:
                     r.error = campaign.fatal_error
         finally:
             campaign.completed_at = _utc_now_iso()
+            self._persist_report(campaign)
 
     def cancel_campaign(self, campaign_id: str) -> Campaign | None:
         campaign = self.get(campaign_id)

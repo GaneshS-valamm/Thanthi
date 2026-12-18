@@ -5,3 +5,4 @@ __pycache__/
 .secrets
 *.db
 .pytest_cache/
+reports/
